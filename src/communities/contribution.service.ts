@@ -3,6 +3,7 @@ import { PrismaService } from '../prisma.service';
 import { randomUUID } from 'crypto';
 import { ScoreService } from '../score.service';
 import { CeloAgentService } from '../celo/agent.service';
+import { CommunityLifecycleService } from './community-lifecycle.service';
 
 @Injectable()
 export class ContributionService {
@@ -10,6 +11,7 @@ export class ContributionService {
     private prisma: PrismaService,
     private score: ScoreService,
     @Optional() private agent?: CeloAgentService,
+    @Optional() private lifecycle?: CommunityLifecycleService,
   ) {}
 
   async contribute(communityId: string, userId: string) {
@@ -197,6 +199,7 @@ export class ContributionService {
             recipient?.username,
           );
         }
+        await this.lifecycle?.ensureCompletionPromptIfEligible(communityId);
       }
     } catch {
       // notifications must never break a contribution

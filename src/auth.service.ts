@@ -3,6 +3,7 @@ import {
   OnModuleInit,
   UnauthorizedException,
   BadRequestException,
+  ForbiddenException,
   HttpException,
   HttpStatus,
 } from '@nestjs/common';
@@ -22,6 +23,9 @@ export class AuthService implements OnModuleInit {
   ) {}
 
   onModuleInit() {
+    if (process.env.DEMO_LOGIN_ENABLED !== 'true') {
+      return;
+    }
     const t = setTimeout(() => {
       void this.ensureDemoUser().catch(() => {});
     }, 500);
@@ -103,6 +107,11 @@ export class AuthService implements OnModuleInit {
   }
 
   async demoLogin() {
+    if (process.env.DEMO_LOGIN_ENABLED !== 'true') {
+      throw new ForbiddenException(
+        'Demo login is disabled in live money mode.',
+      );
+    }
     const user = await this.ensureDemoUser();
     if (user.pinFails > 0 || user.pinLockedUntil) {
       await this.prisma.user.update({

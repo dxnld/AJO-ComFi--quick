@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import * as assert from 'node:assert/strict';
 import {
+  calculateNgnToUsdcQuote,
   calculateUsdcToNgnQuote,
   estimateUsdcIndicativeNgn,
 } from './usdc-conversion';
@@ -28,6 +29,24 @@ describe('calculateUsdcToNgnQuote', () => {
     assert.throws(() => calculateUsdcToNgnQuote(0, 1440));
     assert.throws(() => calculateUsdcToNgnQuote(-5, 1440));
     assert.throws(() => calculateUsdcToNgnQuote(10, 0));
+  });
+});
+
+describe('calculateNgnToUsdcQuote', () => {
+  it('computes fee and net USDC accurately', () => {
+    const q = calculateNgnToUsdcQuote(145000, 1450, 2);
+    assert.equal(q.amountNgn, 145000);
+    assert.equal(q.rateNgnPerUsdc, 1450);
+    assert.equal(q.feeNgn, 29);
+    assert.equal(q.netNgn, 144971);
+    assert.equal(q.grossUsdc, 100);
+    assert.equal(q.netUsdc, 99.98);
+  });
+
+  it('rejects non-positive NGN amounts or invalid rates', () => {
+    assert.throws(() => calculateNgnToUsdcQuote(0, 1450));
+    assert.throws(() => calculateNgnToUsdcQuote(-100, 1450));
+    assert.throws(() => calculateNgnToUsdcQuote(1000, 0));
   });
 });
 

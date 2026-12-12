@@ -32,6 +32,13 @@ class UsdcAmountDto {
   amount!: number;
 }
 
+class NgnAmountDto {
+  @IsNumber()
+  @Min(100)
+  @Max(10000000)
+  amount!: number;
+}
+
 @Controller('celo')
 export class CeloController {
   constructor(
@@ -79,6 +86,23 @@ export class CeloController {
     return this.celo.convertUsdcToNgn(req.user.sub, d.amount);
   }
 
+  @Get('ngn-to-usdc/quote')
+  ngnToUsdcQuoteQuery(@Query('amount') amount?: string) {
+    const parsed = Number(amount || 1000);
+    return this.textile.quoteNgnToUsdc(parsed);
+  }
+
+  @Post('ngn-to-usdc/quote')
+  ngnToUsdcQuote(@Body() d: NgnAmountDto) {
+    return this.textile.quoteNgnToUsdc(d.amount);
+  }
+
+  @UseGuards(JwtAuthGuard, PinGuard)
+  @Post('ngn-to-usdc/convert')
+  convertNgnToUsdc(@Body() d: NgnAmountDto, @Req() req: any) {
+    return this.celo.convertNgnToUsdc(req.user.sub, d.amount);
+  }
+
   @Get('agent/status')
   agentStatus(@Req() req: any) {
     return this.agent.getStatus(this.originFromReq(req));
@@ -112,6 +136,12 @@ export class CeloController {
   @Post('scan')
   scan(@Req() req: any) {
     return this.celo.scanDepositsForUser(req.user.sub);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('treasury')
+  treasury(@Req() req: any) {
+    return this.celo.getTreasurySummary(req.user.sub);
   }
 
   @UseGuards(JwtAuthGuard, PinGuard)

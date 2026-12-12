@@ -38,43 +38,10 @@ export class WalletService {
     };
   }
 
-  async fund(userId: string, amount: number) {
-    if (this.paystack.isConfigured()) {
-      throw new BadRequestException(
-        'Direct test funding is disabled while Paystack is active. Initialize a Paystack checkout instead.',
-      );
-    }
-    if (!(amount > 0)) {
-      throw new BadRequestException('Amount must be greater than zero');
-    }
-    await assertBalanceCap(this.prisma, userId, amount);
-    const reference = `FND-${randomUUID()}`;
-    return this.prisma.$transaction(async (tx) => {
-      const wallet = await tx.wallet.findUnique({ where: { userId } });
-      if (!wallet) throw new NotFoundException('Wallet not found');
-      const updated = await tx.wallet.update({
-        where: { userId },
-        data: { available: { increment: amount } },
-      });
-      await tx.transaction.create({
-        data: {
-          userId,
-          type: 'DEPOSIT',
-          amount,
-          status: 'COMPLETED',
-          reference,
-          metadata: { mode: 'TEST' },
-        },
-      });
-      return {
-        reference,
-        status: 'SUCCESS',
-        mode: 'TEST',
-        amount,
-        available: Number(updated.available),
-        currency: 'NGN',
-      };
-    });
+  async fund(_userId: string, _amount: number) {
+    throw new ForbiddenException(
+      'Test deposits have been removed. Only real money deposits are supported.',
+    );
   }
 
   async initializePaystackDeposit(
@@ -83,6 +50,11 @@ export class WalletService {
     method: 'bank' | 'card',
     origin: string,
   ) {
+    if (process.env.PAYSTACK_DEPOSITS_ENABLED !== 'true') {
+      throw new BadRequestException(
+        'Paystack deposits are coming soon. Please use USDC / stablecoin deposits for now.',
+      );
+    }
     if (!this.paystack.isConfigured()) {
       throw new BadRequestException('Paystack is not configured on the server.');
     }

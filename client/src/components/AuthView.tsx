@@ -18,7 +18,7 @@ import { AjoLogo } from './AjoLogo';
 interface Props {
   dark: boolean;
   onToggleTheme: () => void;
-  onSuccess: (user: User) => void;
+  onSuccess: (user: User) => Promise<void> | void;
   onNotify: (msg: string, bad?: boolean) => void;
   onOpenLegal: (kind: 'terms' | 'privacy') => void;
 }
@@ -164,7 +164,7 @@ export const AuthView: React.FC<Props> = ({
       if (!user || !user.id) {
         throw new Error('Unexpected login response. Please try again.');
       }
-      onSuccess(user);
+      await onSuccess(user);
     } catch (e: any) {
       onNotify(e.message, true);
     } finally {
@@ -197,7 +197,7 @@ export const AuthView: React.FC<Props> = ({
         throw new Error('Unexpected registration response. Please try again.');
       }
       onNotify('Welcome to AJO ComFi');
-      onSuccess(user);
+      await onSuccess(user);
     } catch (e: any) {
       onNotify(e.message, true);
     } finally {
@@ -360,46 +360,48 @@ export const AuthView: React.FC<Props> = ({
               {busy ? 'Logging in...' : 'Log in'}
             </button>
 
-            <div className="surface-card rounded-2xl p-4 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold">
-                  Reviewer / Judge quick access
-                </span>
-                <span className="text-[11px] text-[var(--c-muted)] num">
-                  PIN: 246810
-                </span>
+            {import.meta.env.VITE_DEMO_LOGIN_ENABLED === 'true' && (
+              <div className="surface-card rounded-2xl p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold">
+                    Reviewer / Judge quick access
+                  </span>
+                  <span className="text-[11px] text-[var(--c-muted)] num">
+                    PIN: 246810
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      const res = await apiCall<{
+                        accessToken: string;
+                        user: User;
+                      }>('/auth/demo-login', { method: 'POST' });
+                      setAuthToken(res.accessToken);
+                      onSuccess(res.user);
+                      onNotify('Signed in to Judge Demo (PIN: 246810)');
+                    } catch (err: any) {
+                      onNotify(err.message || 'Demo login unavailable', true);
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="btn-lilac w-full min-h-[44px] rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
+                >
+                  <Shield className="w-4 h-4" />
+                  Try Judge Demo (1-Click, No OTP)
+                </button>
+                <p className="text-[11px] text-[var(--c-muted)] leading-relaxed">
+                  Pre-loaded with ₦250,000 + 150 USDC · username{' '}
+                  <span className="num text-[var(--c-text)] font-medium">
+                    judgedemo
+                  </span>
+                </p>
               </div>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={async () => {
-                  setBusy(true);
-                  try {
-                    const res = await apiCall<{
-                      accessToken: string;
-                      user: User;
-                    }>('/auth/demo-login', { method: 'POST' });
-                    setAuthToken(res.accessToken);
-                    onSuccess(res.user);
-                    onNotify('Signed in to Judge Demo (PIN: 246810)');
-                  } catch (err: any) {
-                    onNotify(err.message || 'Demo login unavailable', true);
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-                className="btn-lilac w-full min-h-[44px] rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
-              >
-                <Shield className="w-4 h-4" />
-                Try Judge Demo (1-Click, No OTP)
-              </button>
-              <p className="text-[11px] text-[var(--c-muted)] leading-relaxed">
-                Pre-loaded with ₦250,000 + 150 USDC · username{' '}
-                <span className="num text-[var(--c-text)] font-medium">
-                  judgedemo
-                </span>
-              </p>
-            </div>
+            )}
           </form>
         )}
 

@@ -1,5 +1,8 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
-import { calculateUsdcToNgnQuote } from './usdc-conversion';
+import {
+  calculateNgnToUsdcQuote,
+  calculateUsdcToNgnQuote,
+} from './usdc-conversion';
 
 export const CELO_TEXTILE_CONTRACTS = {
   chainId: 42220,
@@ -238,6 +241,21 @@ export class TextileService {
     }
     const rate = await this.getLiveRate();
     const math = calculateUsdcToNgnQuote(amountUsdc, rate.ngnPerUsdt, 2);
+    return {
+      ...math,
+      source: rate.source,
+      chainId: 42220 as const,
+      network: 'Celo Mainnet' as const,
+      quotedAt: new Date().toISOString(),
+    };
+  }
+
+  async quoteNgnToUsdc(amountNgn: number) {
+    if (!Number.isFinite(amountNgn) || amountNgn < 100) {
+      throw new BadRequestException('Minimum Naira amount is ₦100');
+    }
+    const rate = await this.getLiveRate();
+    const math = calculateNgnToUsdcQuote(amountNgn, rate.ngnPerUsdt, 2);
     return {
       ...math,
       source: rate.source,

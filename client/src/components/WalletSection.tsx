@@ -44,7 +44,13 @@ import {
 } from './CeloPage';
 
 function isUsdcDepositTx(t: Transaction): boolean {
-  return t.type === 'DEPOSIT' && t.metadata?.rail === 'CELO_USDC';
+  return (
+    t.type === 'DEPOSIT' &&
+    (t.metadata?.rail === 'CELO_USDC' ||
+      t.metadata?.rail === 'EVM_USDC' ||
+      t.metadata?.rail === 'CELO_USDT' ||
+      t.metadata?.rail === 'CELO_CUSD')
+  );
 }
 
 function txTitle(t: Transaction): string {
@@ -62,10 +68,16 @@ function txTitle(t: Transaction): string {
     return m.fromUsername ? `From @${m.fromUsername}` : 'Transfer received';
   }
   if (t.type === 'USDC_CONVERSION') {
-    return 'Converted USDC to Naira';
+    return m.rail === 'NGN_TO_USDC'
+      ? 'Converted Naira to USDC'
+      : 'Converted USDC to Naira';
   }
   if (t.type === 'DEPOSIT') {
-    if (m.rail === 'CELO_USDC') return 'USDC received (Celo)';
+    if (isUsdcDepositTx(t)) {
+      const sym = m.asset || 'USDC';
+      const net = m.shortNetwork || m.network || 'Celo';
+      return `${sym} received (${net})`;
+    }
     return m.rail === 'CELO_CNGN' ? 'cNGN deposit (Celo)' : 'Added money';
   }
   if (t.type === 'WITHDRAWAL') {
@@ -77,10 +89,12 @@ function txTitle(t: Transaction): string {
 
 function receiptFromTx(t: Transaction): ReceiptData {
   const usdcDep = isUsdcDepositTx(t);
+  const sym = t.metadata?.asset || 'USDC';
+  const net = t.metadata?.network || 'Celo Mainnet';
   return {
     title: txTitle(t),
     amount: usdcDep ? 0 : Number(t.amount || 0),
-    amountDisplay: usdcDep ? formatUsdc(t.amount) : undefined,
+    amountDisplay: usdcDep ? `${Number(t.amount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 })} ${sym}` : undefined,
     reference: t.reference,
     status: t.status,
     date: shortDate(t.createdAt),
@@ -92,21 +106,32 @@ function receiptFromTx(t: Transaction): ReceiptData {
       { label: 'Category', value: t.type.replace(/_/g, ' ') },
       ...(usdcDep
         ? [
-            { label: 'Asset', value: 'USDC on Celo' },
-            { label: 'Amount', value: formatUsdc(t.amount) },
+            { label: 'Asset', value: `${sym} on ${net}` },
+            { label: 'Credited to USDC balance', value: formatUsdc(t.amount) },
           ]
         : []),
       ...(t.type === 'USDC_CONVERSION' && t.metadata?.amountUsdc
-        ? [
-            {
-              label: 'USDC converted',
-              value: formatUsdc(Number(t.metadata.amountUsdc)),
-            },
-            {
-              label: 'Exchange rate',
-              value: `1 USDC = ₦${Number(t.metadata.rateNgnPerUsdc || 0).toLocaleString('en-NG')}`,
-            },
-          ]
+        ? t.metadata?.rail === 'NGN_TO_USDC'
+          ? [
+              {
+                label: 'USDC received',
+                value: formatUsdc(Number(t.metadata.amountUsdc)),
+              },
+              {
+                label: 'Exchange rate',
+                value: `1 USDC = ₦${Number(t.metadata.rateNgnPerUsdc || 0).toLocaleString('en-NG')}`,
+              },
+            ]
+          : [
+              {
+                label: 'USDC converted',
+                value: formatUsdc(Number(t.metadata.amountUsdc)),
+              },
+              {
+                label: 'Exchange rate',
+                value: `1 USDC = ₦${Number(t.metadata.rateNgnPerUsdc || 0).toLocaleString('en-NG')}`,
+              },
+            ]
         : []),
       ...(t.metadata?.toUsername
         ? [{ label: 'Recipient', value: `@${t.metadata.toUsername}` }]
@@ -134,24 +159,25 @@ export const WalletSection: React.FC<{
     apiCall<TextileRateInfo>('/celo/fx/rate')
       .then(setFxRate)
       .catch(() => {});
-  }, []);
+  }, [wallet.available, wallet.usdcBalance, wallet.escrow]);
 
   const mask = (v: string) => (hidden ? '₦••••••' : v);
   const maskUsdc = (v: string) => (hidden ? '•••• USDC' : v);
 
   const usdcBalance = Number(wallet.usdcBalance || 0);
+  const effectiveRate = fxRate?.ngnPerUsdt || 0;
   const indicativeNgn =
-    fxRate?.ngnPerUsdt && usdcBalance > 0
-      ? Number((usdcBalance * fxRate.ngnPerUsdt).toFixed(2))
+    effectiveRate > 0 && usdcBalance > 0
+      ? Number((usdcBalance * effectiveRate).toFixed(2))
       : 0;
 
   const received = transactions
     .filter(
       (t) =>
-        ((t.type === 'DEPOSIT' && !isUsdcDepositTx(t)) ||
-          t.type === 'PAYOUT' ||
-          t.type === 'TRANSFER_IN' ||
-          t.type === 'USDC_CONVERSION'),
+        (t.type === 'DEPOSIT' && !isUsdcDepositTx(t)) ||
+        t.type === 'PAYOUT' ||
+        t.type === 'TRANSFER_IN' ||
+        (t.type === 'USDC_CONVERSION' && t.metadata?.rail !== 'NGN_TO_USDC'),
     )
     .reduce((sum, t) => sum + Number(t.amount || 0), 0);
 
@@ -160,7 +186,8 @@ export const WalletSection: React.FC<{
       (t) =>
         t.type === 'WITHDRAWAL' ||
         t.type === 'CONTRIBUTION' ||
-        t.type === 'TRANSFER_OUT',
+        t.type === 'TRANSFER_OUT' ||
+        (t.type === 'USDC_CONVERSION' && t.metadata?.rail === 'NGN_TO_USDC'),
     )
     .reduce((sum, t) => sum + Number(t.amount || 0), 0);
 
@@ -172,7 +199,12 @@ export const WalletSection: React.FC<{
     .filter((t) => t.type === 'PAYOUT')
     .reduce((sum, t) => sum + Number(t.amount || 0), 0);
 
-  const activeCommitments = myCircles.filter((c) => c.status !== 'COMPLETED');
+  const activeCommitments = myCircles.filter(
+    (c) =>
+      c.status !== 'COMPLETED' &&
+      c.status !== 'CANCELLED' &&
+      c.status !== 'ARCHIVED',
+  );
 
   return (
     <div className="max-w-2xl mx-auto space-y-5">
@@ -183,39 +215,44 @@ export const WalletSection: React.FC<{
       <div className="wallet-hero rounded-3xl p-5 sm:p-6 space-y-5">
         <div className="grid grid-cols-2 gap-4 items-start">
           <div className="min-w-0">
-            <span className="text-xs text-emerald-100/80">
-              Available balance
-            </span>
-            <div className="num text-3xl sm:text-4xl font-extrabold tracking-tight mt-1 break-words">
+            <div className="min-h-[28px] flex items-center">
+              <span className="text-xs text-emerald-100/80">
+                Naira balance
+              </span>
+            </div>
+            <div className="num text-2xl sm:text-3xl font-extrabold tracking-tight mt-1 break-words">
               {mask(naira(wallet.available))}
+            </div>
+            <div className="text-[11px] text-emerald-100/75 mt-1 leading-snug">
+              Spendable NGN · circles &amp; transfers
             </div>
           </div>
 
           <div className="min-w-0 border-l border-white/15 pl-4">
-            <div className="flex items-center justify-between gap-2">
+            <div className="min-h-[28px] flex items-center justify-between gap-2">
               <span className="text-xs text-emerald-100/80">
                 USDC balance
               </span>
               <button
                 type="button"
                 onClick={() => setHidden((h) => !h)}
-                className="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center hover:bg-white/25 shrink-0"
+                className="w-7 h-7 rounded-full bg-white/15 flex items-center justify-center hover:bg-white/25 shrink-0"
                 aria-label={hidden ? 'Show balance' : 'Hide balance'}
               >
                 {hidden ? (
-                  <EyeOff className="w-4 h-4" />
+                  <EyeOff className="w-3.5 h-3.5" />
                 ) : (
-                  <Eye className="w-4 h-4" />
+                  <Eye className="w-3.5 h-3.5" />
                 )}
               </button>
             </div>
-            <div className="num text-2xl sm:text-3xl font-extrabold tracking-tight mt-0.5 break-words">
+            <div className="num text-2xl sm:text-3xl font-extrabold tracking-tight mt-1 break-words">
               {maskUsdc(formatUsdc(usdcBalance))}
             </div>
             <div className="text-[11px] text-emerald-100/75 mt-1 leading-snug">
               {usdcBalance > 0 && indicativeNgn > 0
-                ? `Est. ≈ ${mask(naira(indicativeNgn))} · convert to spend`
-                : 'Celo Mainnet · convert anytime'}
+                ? `Est. ≈ ${mask(naira(indicativeNgn))} · convert anytime`
+                : 'Base · Arbitrum · Polygon · Celo'}
             </div>
           </div>
         </div>
@@ -258,7 +295,7 @@ export const WalletSection: React.FC<{
             className="flex-[1.35] min-w-0 min-h-[44px] rounded-xl bg-black/25 border border-white/15 text-white px-2 sm:px-3 text-[11px] sm:text-sm font-semibold flex items-center justify-center gap-1 sm:gap-1.5 hover:bg-black/35 whitespace-nowrap"
           >
             <ArrowLeftRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-            <span>Convert to Naira</span>
+            <span>Convert USDC</span>
           </button>
         </div>
       </div>
@@ -296,7 +333,8 @@ export const WalletSection: React.FC<{
                 t.type === 'DEPOSIT' ||
                 t.type === 'PAYOUT' ||
                 t.type === 'TRANSFER_IN' ||
-                t.type === 'USDC_CONVERSION';
+                (t.type === 'USDC_CONVERSION' &&
+                  t.metadata?.rail !== 'NGN_TO_USDC');
               const pending = t.status === 'PENDING';
               return (
                 <button
@@ -351,13 +389,13 @@ export const WalletSection: React.FC<{
         <div className="surface-card rounded-2xl px-4 divide-y divide-[var(--c-border)]">
           {[
             [
-              'Available (NGN)',
-              'Money you can spend now',
+              'Naira balance (Available)',
+              'Money you can spend now in NGN',
               mask(naira(wallet.available)),
             ],
             [
-              'USDC on Celo',
-              'Digital dollars · separate from Naira until converted',
+              'USDC balance',
+              'Digital dollars you can convert to Naira anytime',
               maskUsdc(formatUsdc(usdcBalance)),
             ],
             [
@@ -393,10 +431,6 @@ export const WalletSection: React.FC<{
             </div>
           ))}
         </div>
-        <p className="text-[11px] text-[var(--c-muted)] px-1">
-          Reserved money is not part of your available balance, and USDC cannot
-          be spent as Naira until you convert it.
-        </p>
       </section>
 
       <section className="space-y-2.5">
@@ -491,113 +525,20 @@ export const FundPage: React.FC<{
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, bad?: boolean) => void;
 }> = ({ user, wallet, celoStatus, onBack, onNavigate, onRefresh, onNotify }) => {
-  const [amount, setAmount] = useState('20000');
-  const [method, setMethod] = useState<'bank' | 'card' | 'celo' | 'usdc'>('bank');
-  const [paystackStatus, setPaystackStatus] = useState<PaystackStatus | null>(
-    null,
+  const [method, setMethod] = useState<'bank' | 'card' | 'celo' | 'usdc'>(
+    celoStatus?.enabled ? 'usdc' : 'bank',
   );
-  const [checkout, setCheckout] = useState<{
-    reference: string;
-    authorizationUrl: string;
-    amount: number;
-    mode: string;
-  } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [verifying, setVerifying] = useState(false);
+  const [userPicked, setUserPicked] = useState(false);
 
   useEffect(() => {
-    apiCall<PaystackStatus>('/wallet/paystack/status')
-      .then(setPaystackStatus)
-      .catch(() => {});
-  }, []);
-
-  useEffect(() => {
-    if (!checkout) return;
-    let active = true;
-    const timer = window.setInterval(async () => {
-      try {
-        const txs = await apiCall<Transaction[]>(
-          `/wallet/${user.id}/transactions`,
-        );
-        const match = txs.find((t) => t.reference === checkout.reference);
-        if (active && match && match.status === 'COMPLETED') {
-          window.clearInterval(timer);
-          await onRefresh();
-          setCheckout(null);
-          onNotify(`Added ${naira(checkout.amount)} to wallet`);
-          onBack();
-        }
-      } catch {
-        // Ignore transient polling errors
-      }
-    }, 4000);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-    };
-  }, [checkout?.reference, user.id]);
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (method === 'celo' || method === 'usdc') return;
-    const num = Number(amount);
-    if (!(num >= 100)) return onNotify('Minimum amount is ₦100', true);
-    setBusy(true);
-    try {
-      if (paystackStatus?.configured !== false) {
-        const res = await apiCall<{
-          reference: string;
-          authorizationUrl: string;
-          amount: number;
-          mode: string;
-        }>(`/wallet/${user.id}/fund/initialize`, {
-          method: 'POST',
-          body: JSON.stringify({ amount: num, method }),
-        });
-        setCheckout({
-          reference: res.reference,
-          authorizationUrl: res.authorizationUrl,
-          amount: res.amount,
-          mode: res.mode,
-        });
-        onRefresh().catch(() => {});
-        onNotify('Paystack checkout ready. Complete payment and verify.');
-      } else {
-        const res = await apiCall(`/wallet/${user.id}/fund`, {
-          method: 'POST',
-          body: JSON.stringify({ amount: num }),
-        });
-        await onRefresh();
-        onNotify(`Added ${naira(res.amount)} to wallet`);
-        onBack();
-      }
-    } catch (err: any) {
-      onNotify(err.message, true);
-    } finally {
-      setBusy(false);
+    if (!userPicked && celoStatus?.enabled && method === 'bank') {
+      setMethod('usdc');
     }
-  };
+  }, [celoStatus?.enabled, method, userPicked]);
 
-  const handleVerifyCheckout = async () => {
-    if (!checkout) return;
-    setVerifying(true);
-    try {
-      const res = await apiCall<{ amount: number; status: string }>(
-        `/wallet/${user.id}/fund/verify`,
-        {
-          method: 'POST',
-          body: JSON.stringify({ reference: checkout.reference }),
-        },
-      );
-      await onRefresh();
-      setCheckout(null);
-      onNotify(`Added ${naira(res.amount)} to wallet`);
-      onBack();
-    } catch (err: any) {
-      onNotify(err.message, true);
-    } finally {
-      setVerifying(false);
-    }
+  const pickMethod = (next: 'bank' | 'card' | 'celo' | 'usdc') => {
+    setUserPicked(true);
+    setMethod(next);
   };
 
   return (
@@ -611,14 +552,7 @@ export const FundPage: React.FC<{
         >
           <ArrowLeft className="w-4 h-4" />
         </button>
-        <div className="flex items-center gap-2">
-          <h1 className="font-display text-lg font-bold">Add money</h1>
-          {paystackStatus?.configured && paystackStatus.mode === 'TEST' && (
-            <span className="px-2 py-0.5 rounded-full surface-muted text-[10px] font-semibold text-[var(--c-lilac)]">
-              Paystack Test
-            </span>
-          )}
-        </div>
+        <h1 className="font-display text-lg font-bold">Add money</h1>
       </div>
 
       <div className="space-y-2">
@@ -628,58 +562,54 @@ export const FundPage: React.FC<{
         <div className="surface-card rounded-2xl divide-y divide-[var(--c-border)]">
           <button
             type="button"
-            onClick={() => {
-              setMethod('bank');
-              setCheckout(null);
-            }}
+            onClick={() => pickMethod('bank')}
             className="w-full p-4 flex items-center justify-between gap-3 text-left first:rounded-t-2xl"
           >
             <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-xl surface-muted flex items-center justify-center text-[var(--c-lilac)]">
+              <div className="w-9 h-9 rounded-xl surface-muted flex items-center justify-center text-[var(--c-muted)]">
                 <Landmark className="w-4 h-4" />
               </div>
               <div>
                 <div className="text-sm font-semibold">Bank transfer</div>
                 <div className="text-xs text-[var(--c-muted)]">
-                  {paystackStatus?.configured
-                    ? 'Pay from any bank app via Paystack'
-                    : 'Pay from any bank app'}
+                  Paystack bank transfer
                 </div>
               </div>
             </div>
-            {method === 'bank' && <Check className="w-4 h-4 text-[var(--c-lilac)]" />}
+            <span className="px-2.5 py-0.5 rounded-full surface-muted text-[11px] font-semibold text-[var(--c-muted)] inline-flex items-center gap-1 shrink-0">
+              <Lock className="w-3 h-3" />
+              Coming soon
+            </span>
           </button>
 
           <button
             type="button"
-            onClick={() => {
-              setMethod('card');
-              setCheckout(null);
-            }}
+            onClick={() => pickMethod('card')}
             className={`w-full p-4 flex items-center justify-between gap-3 text-left ${
               celoStatus?.enabled ? '' : 'last:rounded-b-2xl'
             }`}
           >
             <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-xl surface-muted flex items-center justify-center text-[var(--c-lilac)]">
+              <div className="w-9 h-9 rounded-xl surface-muted flex items-center justify-center text-[var(--c-muted)]">
                 <CreditCard className="w-4 h-4" />
               </div>
               <div>
                 <div className="text-sm font-semibold">Debit card</div>
                 <div className="text-xs text-[var(--c-muted)]">
-                  {paystackStatus?.configured
-                    ? 'Visa, Mastercard or Verve via Paystack'
-                    : 'Visa, Mastercard or Verve'}
+                  Paystack card checkout
                 </div>
               </div>
             </div>
-            {method === 'card' && <Check className="w-4 h-4 text-[var(--c-lilac)]" />}
+            <span className="px-2.5 py-0.5 rounded-full surface-muted text-[11px] font-semibold text-[var(--c-muted)] inline-flex items-center gap-1 shrink-0">
+              <Lock className="w-3 h-3" />
+              Coming soon
+            </span>
           </button>
 
           {celoStatus?.enabled && (
             <button
               type="button"
-              onClick={() => setMethod('celo')}
+              onClick={() => pickMethod('celo')}
               className="w-full p-4 flex items-center justify-between gap-3 text-left"
             >
               <div className="flex items-center gap-3">
@@ -702,7 +632,7 @@ export const FundPage: React.FC<{
           {celoStatus?.enabled && (
             <button
               type="button"
-              onClick={() => setMethod('usdc')}
+              onClick={() => pickMethod('usdc')}
               className="w-full p-4 flex items-center justify-between gap-3 text-left last:rounded-b-2xl"
             >
               <div className="flex items-center gap-3">
@@ -711,10 +641,10 @@ export const FundPage: React.FC<{
                 </div>
                 <div>
                   <div className="text-sm font-semibold">
-                    Receive USDC ({celoStatus.network})
+                    Deposit USDC / USDT (Bybit · MiniPay · Celo)
                   </div>
                   <div className="text-xs text-[var(--c-muted)]">
-                    Receive digital dollars and convert to Naira anytime
+                    Base, Arbitrum, Polygon, Optimism &amp; Celo into USDC
                   </div>
                 </div>
               </div>
@@ -734,114 +664,42 @@ export const FundPage: React.FC<{
           onRefresh={onRefresh}
           onNotify={onNotify}
         />
-      ) : checkout ? (
+      ) : (
         <div className="surface-card rounded-2xl p-5 space-y-4">
           <div className="flex items-center justify-between gap-3">
-            <div>
-              <div className="text-xs text-[var(--c-muted)]">
-                Paystack checkout ready
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl surface-muted flex items-center justify-center text-[var(--c-lilac)] shrink-0">
+                <Lock className="w-5 h-5" />
               </div>
-              <div className="font-display text-2xl font-extrabold num mt-0.5">
-                {naira(checkout.amount)}
+              <div>
+                <h2 className="font-display text-base font-bold">
+                  Paystack deposits
+                </h2>
+                <p className="text-xs text-[var(--c-muted)]">
+                  Bank transfer &amp; debit card top-ups
+                </p>
               </div>
             </div>
-            <span className="px-2.5 py-1 rounded-full surface-muted text-[11px] font-semibold text-[var(--c-lilac)]">
-              {checkout.mode === 'TEST' ? 'Test mode' : 'Live'}
+            <span className="px-2.5 py-1 rounded-full surface-muted text-[11px] font-semibold text-[var(--c-muted)] shrink-0">
+              Coming soon
             </span>
           </div>
-
-          <div className="surface-muted rounded-xl p-3 text-xs text-[var(--c-muted)] space-y-1">
-            <div>
-              Reference:{' '}
-              <span className="num text-[var(--c-text)] font-medium">
-                {checkout.reference}
-              </span>
-            </div>
-            <div>
-              1. Open Paystack checkout and complete your{' '}
-              {method === 'card' ? 'card' : 'bank'} payment.
-            </div>
-            <div>2. Come back here and click Verify payment to credit your wallet.</div>
-          </div>
-
-          <a
-            href={checkout.authorizationUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="btn-primary w-full min-h-[48px] rounded-xl text-sm font-semibold flex items-center justify-center gap-2"
-          >
-            <CreditCard className="w-4 h-4" />
-            Open Paystack Checkout
-          </a>
-
-          <button
-            type="button"
-            disabled={verifying}
-            onClick={handleVerifyCheckout}
-            className="btn-lilac w-full min-h-[46px] rounded-xl text-sm font-semibold flex items-center justify-center gap-2"
-          >
-            <Check className="w-4 h-4" />
-            {verifying ? 'Verifying payment...' : "I've completed payment · Verify"}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setCheckout(null)}
-            className="w-full text-xs font-semibold text-[var(--c-muted)] hover:text-[var(--c-text)] py-1"
-          >
-            Change amount
-          </button>
+          <p className="text-xs text-[var(--c-muted)] leading-relaxed">
+            Paystack deposits are blocked for now while only live digital
+            dollar deposits are active. Use real USDC, USDT, or cUSD to fund
+            your wallet and convert to Naira anytime.
+          </p>
+          {celoStatus?.enabled && (
+            <button
+              type="button"
+              onClick={() => pickMethod('usdc')}
+              className="btn-primary w-full min-h-[46px] rounded-xl text-sm font-semibold flex items-center justify-center gap-2"
+            >
+              <DollarSign className="w-4 h-4" />
+              Deposit USDC / USDT instead
+            </button>
+          )}
         </div>
-      ) : (
-        <form onSubmit={handleSubmit} className="space-y-5">
-          <div>
-            <label className="block text-xs text-[var(--c-muted)] mb-1.5">
-              Amount (₦)
-            </label>
-            <input
-              type="number"
-              min={100}
-              max={1000000}
-              required
-              value={amount}
-              onChange={(e) => setAmount(e.target.value)}
-              placeholder="Amount (min 100)"
-              className="w-full min-h-[48px] rounded-xl surface-card px-4 text-base font-semibold num outline-none focus:ring-2 focus:ring-[var(--c-accent)]"
-            />
-            <p className="text-[11px] text-[var(--c-muted)] mt-1.5">
-              Your tier limit applies to each top-up.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap gap-2">
-            {[5000, 10000, 20000, 50000].map((v) => {
-              const active = Number(amount) === v;
-              return (
-                <button
-                  key={v}
-                  type="button"
-                  onClick={() => setAmount(String(v))}
-                  className={`min-h-[38px] rounded-full px-4 text-xs font-semibold num border transition-colors ${
-                    active
-                      ? 'border-[var(--c-lilac)] text-[var(--c-text)] surface-card'
-                      : 'border-[var(--c-border)] surface-card text-[var(--c-muted)]'
-                  }`}
-                >
-                  {naira(v)}
-                </button>
-              );
-            })}
-          </div>
-
-          <button
-            type="submit"
-            disabled={busy}
-            className="btn-primary w-full min-h-[48px] rounded-xl text-sm font-semibold flex items-center justify-center gap-1.5"
-          >
-            <Plus className="w-4 h-4" />
-            {busy ? 'Starting Paystack...' : 'Continue to Paystack'}
-          </button>
-        </form>
       )}
     </div>
   );
@@ -1583,14 +1441,15 @@ export const TransactionsPage: React.FC<{
         t.type === 'DEPOSIT' ||
         t.type === 'PAYOUT' ||
         t.type === 'TRANSFER_IN' ||
-        t.type === 'USDC_CONVERSION'
+        (t.type === 'USDC_CONVERSION' && t.metadata?.rail !== 'NGN_TO_USDC')
       );
     }
     if (filter === 'out') {
       return (
         t.type === 'WITHDRAWAL' ||
         t.type === 'CONTRIBUTION' ||
-        t.type === 'TRANSFER_OUT'
+        t.type === 'TRANSFER_OUT' ||
+        (t.type === 'USDC_CONVERSION' && t.metadata?.rail === 'NGN_TO_USDC')
       );
     }
     if (filter === 'contrib') return t.type === 'CONTRIBUTION';
@@ -1648,7 +1507,8 @@ export const TransactionsPage: React.FC<{
               t.type === 'DEPOSIT' ||
               t.type === 'PAYOUT' ||
               t.type === 'TRANSFER_IN' ||
-              t.type === 'USDC_CONVERSION';
+              (t.type === 'USDC_CONVERSION' &&
+                t.metadata?.rail !== 'NGN_TO_USDC');
             const isContribOrPayout =
               t.type === 'CONTRIBUTION' || t.type === 'PAYOUT';
             const expanded = expandedId === t.id;

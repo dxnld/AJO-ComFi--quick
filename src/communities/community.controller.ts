@@ -3,12 +3,14 @@ import {
   IsIn,
   IsInt,
   IsNumber,
+  IsOptional,
   IsString,
   Length,
   Min,
   Max,
 } from 'class-validator';
 import { CommunityService } from './community.service';
+import { CommunityLifecycleService } from './community-lifecycle.service';
 import { Frequency, PayoutOrder, CommunityVisibility } from '@prisma/client';
 import { JwtAuthGuard } from '../auth/jwt.guard';
 
@@ -41,9 +43,23 @@ class CreateCommunityDto {
   graceDays!: number;
 }
 
+class EndDecisionDto {
+  @IsIn(['JOIN_AGAIN', 'EXITED'])
+  decision!: 'JOIN_AGAIN' | 'EXITED';
+}
+
+class CloseArchiveDto {
+  @IsOptional()
+  @IsIn(['CLOSE_AND_ARCHIVE', 'JOIN_AGAIN_AND_CLOSE'])
+  action?: 'CLOSE_AND_ARCHIVE' | 'JOIN_AGAIN_AND_CLOSE';
+}
+
 @Controller('communities')
 export class CommunityController {
-  constructor(private communities: CommunityService) {}
+  constructor(
+    private communities: CommunityService,
+    private lifecycle: CommunityLifecycleService,
+  ) {}
 
   @Get()
   findAll(@Query('q') q?: string) {
@@ -54,6 +70,12 @@ export class CommunityController {
   @Get('mine')
   mine(@Req() req: any) {
     return this.communities.findMine(req.user.sub);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('archive')
+  archive(@Req() req: any) {
+    return this.lifecycle.getArchiveList(req.user.sub);
   }
 
   @UseGuards(JwtAuthGuard)
@@ -92,5 +114,35 @@ export class CommunityController {
       throw new ForbiddenException('You can only join communities as yourself');
     }
     return this.communities.join(userId, communityId);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post(':communityId/cancel')
+  cancel(@Param('communityId') communityId: string, @Req() req: any) {
+    return this.lifecycle.cancelGroup(communityId, req.user.sub);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post(':communityId/end-decision')
+  endDecision(
+    @Param('communityId') communityId: string,
+    @Body() d: EndDecisionDto,
+    @Req() req: any,
+  ) {
+    return this.lifecycle.submitMemberDecision(communityId, req.user.sub, d.decision);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post(':communityId/close-archive')
+  closeArchive(
+    @Param('communityId') communityId: string,
+    @Body() d: CloseArchiveDto,
+    @Req() req: any,
+  ) {
+    return this.lifecycle.adminCloseAndArchive(
+      communityId,
+      req.user.sub,
+      d?.action || 'CLOSE_AND_ARCHIVE',
+    );
   }
 }

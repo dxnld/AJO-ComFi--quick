@@ -49,3 +49,50 @@ export function estimateUsdcIndicativeNgn(
   if (!Number.isFinite(rateNgnPerUsdc) || rateNgnPerUsdc <= 0) return 0;
   return Number((usdcBalance * rateNgnPerUsdc).toFixed(2));
 }
+
+export interface NgnToUsdcQuoteMath {
+  amountNgn: number;
+  rateNgnPerUsdc: number;
+  feeBps: number;
+  feeNgn: number;
+  netNgn: number;
+  grossUsdc: number;
+  feeUsdc: number;
+  netUsdc: number;
+}
+
+export function calculateNgnToUsdcQuote(
+  amountNgn: number,
+  rateNgnPerUsdc: number,
+  feeBps = 2,
+): NgnToUsdcQuoteMath {
+  if (!Number.isFinite(amountNgn) || amountNgn <= 0) {
+    throw new Error('Naira amount must be greater than zero');
+  }
+  if (!Number.isFinite(rateNgnPerUsdc) || rateNgnPerUsdc <= 0) {
+    throw new Error('Exchange rate must be greater than zero');
+  }
+  if (!Number.isFinite(feeBps) || feeBps < 0 || feeBps >= 10000) {
+    throw new Error('Invalid fee basis points');
+  }
+
+  const normalizedNgn = Number(amountNgn.toFixed(2));
+  const normalizedRate = Number(rateNgnPerUsdc.toFixed(2));
+  const feeNgn = Number(((normalizedNgn * feeBps) / 10000).toFixed(2));
+  const netNgn = Number(Math.max(0, normalizedNgn - feeNgn).toFixed(2));
+  const grossUsdc = Number((normalizedNgn / normalizedRate).toFixed(6));
+  const feeUsdc = Number((feeNgn / normalizedRate).toFixed(6));
+  const netUsdc = Number((netNgn / normalizedRate).toFixed(6));
+
+  return {
+    amountNgn: normalizedNgn,
+    rateNgnPerUsdc: normalizedRate,
+    feeBps,
+    feeNgn,
+    netNgn,
+    grossUsdc,
+    feeUsdc,
+    netUsdc,
+  };
+}
+

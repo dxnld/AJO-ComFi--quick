@@ -13,12 +13,15 @@ import {
   RefreshCw,
   Send,
   ShieldCheck,
+  Wallet as WalletIcon,
 } from 'lucide-react';
 import { apiCall, naira, shortDate } from '../api';
 import {
   CeloAgentStatus,
   CeloStatus,
   CeloTransferItem,
+  EvmDepositRouteInfo,
+  NgnToUsdcQuoteResult,
   ReviewData,
   TabName,
   TextileQuoteResult,
@@ -415,7 +418,7 @@ export const CeloWithdrawPanel: React.FC<{
     e.preventDefault();
     if (!celoStatus.withdrawConfigured) {
       return onNotify(
-        'Treasury signer is not configured on the server yet',
+        'cNGN payout signer is not configured on the server yet',
         true,
       );
     }
@@ -507,7 +510,7 @@ export const CeloWithdrawPanel: React.FC<{
 
         {!celoStatus.withdrawConfigured && (
           <div className="rounded-xl surface-muted p-3 text-xs text-[var(--c-muted)] leading-relaxed">
-            Live cNGN payouts await treasury configuration on the server.
+            Live cNGN payouts await payout signer configuration on the server.
           </div>
         )}
 
@@ -857,6 +860,92 @@ export const CeloPage: React.FC<Props> = ({
   );
 };
 
+const CHAIN_META: Record<
+  number,
+  {
+    name: string;
+    shortName: string;
+    explorerUrl: string;
+    rpcUrl: string;
+    nativeCurrency: { name: string; symbol: string; decimals: number };
+  }
+> = {
+  8453: {
+    name: 'Base',
+    shortName: 'Base',
+    explorerUrl: 'https://basescan.org',
+    rpcUrl: 'https://base-rpc.publicnode.com',
+    nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+  },
+  42161: {
+    name: 'Arbitrum One',
+    shortName: 'Arbitrum',
+    explorerUrl: 'https://arbiscan.io',
+    rpcUrl: 'https://arb1.arbitrum.io/rpc',
+    nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+  },
+  137: {
+    name: 'Polygon PoS',
+    shortName: 'Polygon',
+    explorerUrl: 'https://polygonscan.com',
+    rpcUrl: 'https://polygon-bor-rpc.publicnode.com',
+    nativeCurrency: { name: 'POL', symbol: 'POL', decimals: 18 },
+  },
+  10: {
+    name: 'Optimism',
+    shortName: 'Optimism',
+    explorerUrl: 'https://optimistic.etherscan.io',
+    rpcUrl: 'https://optimism-rpc.publicnode.com',
+    nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+  },
+  42220: {
+    name: 'Celo Mainnet',
+    shortName: 'Celo',
+    explorerUrl: 'https://celoscan.io',
+    rpcUrl: 'https://forno.celo.org',
+    nativeCurrency: { name: 'CELO', symbol: 'CELO', decimals: 18 },
+  },
+};
+
+function describeAssetCode(asset: string | undefined, defaultExplorer: string) {
+  switch (asset) {
+    case 'BASE_USDC':
+      return { label: 'USDC · Base', explorerUrl: 'https://basescan.org' };
+    case 'ARB_USDC':
+      return { label: 'USDC · Arbitrum', explorerUrl: 'https://arbiscan.io' };
+    case 'POLY_USDC':
+      return { label: 'USDC · Polygon', explorerUrl: 'https://polygonscan.com' };
+    case 'OP_USDC':
+      return {
+        label: 'USDC · Optimism',
+        explorerUrl: 'https://optimistic.etherscan.io',
+      };
+    case 'CELO_USDT':
+      return { label: 'USDT · Celo', explorerUrl: 'https://celoscan.io' };
+    case 'CELO_CUSD':
+      return { label: 'cUSD · Celo', explorerUrl: 'https://celoscan.io' };
+    case 'USDC':
+    default:
+      return { label: 'USDC · Celo', explorerUrl: defaultExplorer };
+  }
+}
+
+function encodeErc20Transfer(toAddress: string, amountStr: string, decimals: number): string {
+  const clean = amountStr.trim();
+  if (!/^\d+(\.\d+)?$/.test(clean)) {
+    throw new Error('Enter a valid positive amount');
+  }
+  const [whole, frac = ''] = clean.split('.');
+  const paddedFrac = (frac + '0'.repeat(decimals)).slice(0, decimals);
+  const units = BigInt(whole || '0') * 10n ** BigInt(decimals) + BigInt(paddedFrac || '0');
+  if (units <= 0n) {
+    throw new Error('Amount must be greater than zero');
+  }
+  const addrHex = toAddress.replace(/^0x/i, '').toLowerCase().padStart(64, '0');
+  const amtHex = units.toString(16).padStart(64, '0');
+  return `0xa9059cbb${addrHex}${amtHex}`;
+}
+
 export const UsdcReceivePanel: React.FC<{
   celoStatus: CeloStatus;
   wallet?: WalletBalance;
@@ -869,8 +958,79 @@ export const UsdcReceivePanel: React.FC<{
   const [usdcDeposits, setUsdcDeposits] = useState<CeloTransferItem[]>([]);
   const [copiedAddr, setCopiedAddr] = useState(false);
   const [scanning, setScanning] = useState(false);
+  const [walletBusy, setWalletBusy] = useState(false);
+  const [walletAmount, setWalletAmount] = useState('10');
+
+  const routes: EvmDepositRouteInfo[] = celoStatus.routes?.length
+    ? celoStatus.routes
+    : [
+        {
+          id: 'base_usdc',
+          cursorId: 'base_usdc',
+          chainId: 8453,
+          network: 'Base',
+          shortNetwork: 'Base',
+          symbol: 'USDC',
+          assetCode: 'BASE_USDC',
+          tokenAddress: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+          decimals: 6,
+          explorerUrl: 'https://basescan.org',
+          channels: ['Bybit', 'Coinbase', 'Wallet'],
+        },
+        {
+          id: 'arbitrum_usdc',
+          cursorId: 'arbitrum_usdc',
+          chainId: 42161,
+          network: 'Arbitrum One',
+          shortNetwork: 'Arbitrum',
+          symbol: 'USDC',
+          assetCode: 'ARB_USDC',
+          tokenAddress: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831',
+          decimals: 6,
+          explorerUrl: 'https://arbiscan.io',
+          channels: ['Bybit', 'Wallet'],
+        },
+        {
+          id: 'polygon_usdc',
+          cursorId: 'polygon_usdc',
+          chainId: 137,
+          network: 'Polygon PoS',
+          shortNetwork: 'Polygon',
+          symbol: 'USDC',
+          assetCode: 'POLY_USDC',
+          tokenAddress: '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359',
+          decimals: 6,
+          explorerUrl: 'https://polygonscan.com',
+          channels: ['Bybit', 'Wallet'],
+        },
+        {
+          id: 'celo_usdc',
+          cursorId: 'usdc',
+          chainId: 42220,
+          network: 'Celo Mainnet',
+          shortNetwork: 'Celo',
+          symbol: 'USDC',
+          assetCode: 'USDC',
+          tokenAddress:
+            celoStatus.usdcAddress || '0xcebA9300f2b948710d2653dD7B07f33A8B32118C',
+          decimals: 6,
+          explorerUrl: 'https://celoscan.io',
+          channels: ['MiniPay', 'Valora', 'Wallet'],
+        },
+      ];
+
+  const [selectedRouteId, setSelectedRouteId] = useState<string>(
+    routes[0]?.id || 'base_usdc',
+  );
+  const selectedRoute =
+    routes.find((r) => r.id === selectedRouteId) || routes[0];
 
   const explorerBase = getExplorerBase(celoStatus);
+  const hasInjectedWallet =
+    typeof window !== 'undefined' && Boolean((window as any).ethereum);
+  const isMiniPayBrowser =
+    typeof window !== 'undefined' && Boolean((window as any).ethereum?.isMiniPay);
+  const onramperKey = import.meta.env.VITE_ONRAMPER_API_KEY;
 
   useEffect(() => {
     if (!celoStatus.enabled) return;
@@ -879,7 +1039,7 @@ export const UsdcReceivePanel: React.FC<{
       .then((list) =>
         setUsdcDeposits(
           Array.isArray(list)
-            ? list.filter((t) => t.direction === 'DEPOSIT' && t.asset === 'USDC')
+            ? list.filter((t) => t.direction === 'DEPOSIT' && t.asset !== 'CNGN')
             : [],
         ),
       )
@@ -917,20 +1077,89 @@ export const UsdcReceivePanel: React.FC<{
       if (Array.isArray(res.transfers)) {
         setUsdcDeposits(
           res.transfers.filter(
-            (t) => t.direction === 'DEPOSIT' && t.asset === 'USDC',
+            (t) => t.direction === 'DEPOSIT' && t.asset !== 'CNGN',
           ),
         );
       }
       if (onRefresh) await onRefresh();
       onNotify?.(
         res.creditedCount > 0
-          ? `Credited ${res.creditedCount} new Celo deposit${res.creditedCount > 1 ? 's' : ''}`
-          : 'Checked latest Celo blocks — no new confirmed USDC deposits yet',
+          ? `Credited ${res.creditedCount} new stablecoin deposit${res.creditedCount > 1 ? 's' : ''} to your USDC balance`
+          : 'Checked Base, Arbitrum, Polygon, Optimism & Celo — no new confirmed deposits yet',
       );
     } catch (e: any) {
-      onNotify?.(e.message || 'Could not check Celo deposits right now', true);
+      onNotify?.(e.message || 'Could not check deposits right now', true);
     } finally {
       setScanning(false);
+    }
+  };
+
+  const handleWalletDeposit = async () => {
+    if (!depositAddr || !selectedRoute) return;
+    const eth = (window as any).ethereum;
+    if (!eth) {
+      return onNotify?.('Open inside MiniPay, MetaMask, or a Web3 wallet browser to deposit directly.', true);
+    }
+    setWalletBusy(true);
+    try {
+      const data = encodeErc20Transfer(
+        depositAddr,
+        walletAmount,
+        selectedRoute.decimals,
+      );
+      const accounts: string[] = await eth.request({
+        method: 'eth_requestAccounts',
+      });
+      const from = accounts?.[0];
+      if (!from) throw new Error('No wallet account selected');
+
+      const chainHex = `0x${selectedRoute.chainId.toString(16)}`;
+      try {
+        await eth.request({
+          method: 'wallet_switchEthereumChain',
+          params: [{ chainId: chainHex }],
+        });
+      } catch (switchErr: any) {
+        if (switchErr?.code === 4902 && CHAIN_META[selectedRoute.chainId]) {
+          const m = CHAIN_META[selectedRoute.chainId];
+          await eth.request({
+            method: 'wallet_addEthereumChain',
+            params: [
+              {
+                chainId: chainHex,
+                chainName: m.name,
+                rpcUrls: [m.rpcUrl],
+                blockExplorerUrls: [m.explorerUrl],
+                nativeCurrency: m.nativeCurrency,
+              },
+            ],
+          });
+        } else if (switchErr?.code === 4001) {
+          throw new Error('Network switch cancelled in wallet');
+        }
+      }
+
+      const txHash: string = await eth.request({
+        method: 'eth_sendTransaction',
+        params: [
+          {
+            from,
+            to: selectedRoute.tokenAddress,
+            data,
+          },
+        ],
+      });
+      onNotify?.(
+        `Sent ${walletAmount} ${selectedRoute.symbol} on ${selectedRoute.shortNetwork}. Confirming...`,
+      );
+      setTimeout(() => {
+        void handleCheckDeposit();
+      }, 4500);
+      void txHash;
+    } catch (e: any) {
+      onNotify?.(e?.message || 'Wallet transfer cancelled', true);
+    } finally {
+      setWalletBusy(false);
     }
   };
 
@@ -940,21 +1169,21 @@ export const UsdcReceivePanel: React.FC<{
         <div className="flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-100">
             <Coins className="w-4 h-4" />
-            USDC on {celoStatus.network}
+            USDC Balance
           </span>
-          <span className="px-2.5 py-0.5 rounded-full bg-black/25 border border-white/15 text-[11px] font-semibold">
-            Digital Dollar
+          <span className="px-2.5 py-0.5 rounded-full bg-black/25 border border-white/15 text-[11px] font-semibold whitespace-nowrap">
+            Bybit · MiniPay
           </span>
         </div>
 
         <div>
-          <div className="text-xs text-emerald-100/75">Held USDC balance</div>
+          <div className="text-xs text-emerald-100/75">Available USDC</div>
           <div className="num text-3xl font-extrabold mt-0.5">
             {formatUsdc(wallet?.usdcBalance)}
           </div>
           <p className="text-[11px] text-emerald-100/80 mt-1">
-            USDC stays in your digital dollar balance until you choose to convert
-            it to Naira.
+            USDC, USDT (Celo) &amp; cUSD deposits consolidate 1:1 into your USDC
+            balance until you convert to Naira.
           </p>
         </div>
 
@@ -970,24 +1199,90 @@ export const UsdcReceivePanel: React.FC<{
         )}
       </div>
 
-      <section className="surface-card rounded-2xl p-5 space-y-3">
+      <section className="surface-card rounded-2xl p-5 space-y-3.5">
         <div className="flex items-center justify-between gap-2">
           <h2 className="font-display text-base font-bold">
-            Your USDC receiving address
+            Deposit route (Bybit &amp; MiniPay)
           </h2>
           <span className="text-[11px] font-semibold text-emerald-400">
-            Celo network only
+            Same address on all chains
           </span>
         </div>
+
+        <div className="space-y-2">
+          <div className="text-[11px] font-semibold text-[var(--c-muted)]">
+            Bybit &amp; Exchanges (USDC)
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {routes
+              .filter((r) => r.chainId !== 42220)
+              .map((route) => {
+                const active = route.id === selectedRoute?.id;
+                return (
+                  <button
+                    key={route.id}
+                    type="button"
+                    onClick={() => setSelectedRouteId(route.id)}
+                    className={`rounded-xl px-3 py-2 text-left border transition-colors ${
+                      active
+                        ? 'border-[var(--c-accent)] bg-emerald-500/15'
+                        : 'border-[var(--c-border)] surface-muted hover:bg-[var(--c-surface-2)]'
+                    }`}
+                  >
+                    <div className="text-xs font-bold">
+                      {route.shortNetwork} · {route.symbol}
+                    </div>
+                    <div className="text-[10px] text-[var(--c-muted)] mt-0.5 truncate">
+                      {route.channels.join(' · ')}
+                    </div>
+                  </button>
+                );
+              })}
+          </div>
+
+          <div className="text-[11px] font-semibold text-[var(--c-muted)] pt-1">
+            MiniPay &amp; Celo Native
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            {routes
+              .filter((r) => r.chainId === 42220)
+              .map((route) => {
+                const active = route.id === selectedRoute?.id;
+                return (
+                  <button
+                    key={route.id}
+                    type="button"
+                    onClick={() => setSelectedRouteId(route.id)}
+                    className={`rounded-xl px-3 py-2 text-left border transition-colors ${
+                      active
+                        ? 'border-[var(--c-accent)] bg-emerald-500/15'
+                        : 'border-[var(--c-border)] surface-muted hover:bg-[var(--c-surface-2)]'
+                    }`}
+                  >
+                    <div className="text-xs font-bold">
+                      {route.shortNetwork} · {route.symbol}
+                    </div>
+                    <div className="text-[10px] text-[var(--c-muted)] mt-0.5 truncate">
+                      {route.channels.join(' · ')}
+                    </div>
+                  </button>
+                );
+              })}
+          </div>
+        </div>
+
         <p className="text-xs text-[var(--c-muted)] leading-relaxed">
-          Send only USDC on {celoStatus.network} to this address. Confirmed
-          transfers appear in your USDC balance after network confirmation.
+          From <strong>Bybit</strong>, pick <strong>USDC</strong> on{' '}
+          <strong>Base</strong>, <strong>Arbitrum One</strong>,{' '}
+          <strong>Polygon</strong>, or <strong>Optimism</strong> and send to the
+          address below. From <strong>MiniPay / Valora</strong>, send{' '}
+          <strong>USDC, USDT, or cUSD</strong> on <strong>Celo</strong>.
         </p>
 
         {!celoStatus.depositConfigured ? (
           <div className="rounded-xl surface-muted p-3.5 text-xs text-[var(--c-muted)] leading-relaxed">
-            Your personal Celo receiving address will appear here once the
-            receiving service is configured in this environment.
+            Your personal receiving address will appear here once the deposit
+            key is configured on the server.
           </div>
         ) : depositAddr ? (
           <div className="flex items-center justify-between gap-3 rounded-xl surface-muted p-3.5">
@@ -998,7 +1293,7 @@ export const UsdcReceivePanel: React.FC<{
               type="button"
               onClick={handleCopy}
               className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg surface-card shrink-0 hover:bg-[var(--c-surface-2)]"
-              aria-label="Copy USDC address"
+              aria-label="Copy deposit address"
             >
               {copiedAddr ? (
                 <Check className="w-4 h-4 text-emerald-400" />
@@ -1009,14 +1304,32 @@ export const UsdcReceivePanel: React.FC<{
           </div>
         ) : (
           <p className="text-xs text-amber-500">
-            {addrError || 'Preparing your USDC address...'}
+            {addrError || 'Preparing your receiving address...'}
           </p>
         )}
 
-        <div className="rounded-xl surface-muted px-3.5 py-2.5 flex items-center justify-between text-[11px]">
-          <span className="text-[var(--c-muted)]">Supported network</span>
-          <span className="font-semibold">{celoStatus.network} · USDC</span>
-        </div>
+        {selectedRoute && (
+          <div className="rounded-xl surface-muted px-3.5 py-2.5 space-y-1 text-[11px]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[var(--c-muted)]">Selected network</span>
+              <span className="font-semibold">
+                {selectedRoute.network} · {selectedRoute.symbol}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[var(--c-muted)]">Token contract</span>
+              <a
+                href={`${selectedRoute.explorerUrl}/token/${selectedRoute.tokenAddress}`}
+                target="_blank"
+                rel="noreferrer"
+                className="num text-[var(--c-lilac)] hover:underline truncate max-w-[200px]"
+              >
+                {selectedRoute.tokenAddress.slice(0, 8)}...
+                {selectedRoute.tokenAddress.slice(-6)}
+              </a>
+            </div>
+          </div>
+        )}
 
         {celoStatus.depositConfigured && (
           <button
@@ -1026,49 +1339,105 @@ export const UsdcReceivePanel: React.FC<{
             className="w-full min-h-[42px] rounded-xl surface-muted border border-[var(--c-border)] text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[var(--c-surface-2)] disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${scanning ? 'animate-spin' : ''}`} />
-            {scanning ? 'Checking Celo blocks...' : 'Check for deposit'}
+            {scanning
+              ? 'Scanning Base, Arbitrum, Polygon & Celo...'
+              : 'Check for deposit'}
           </button>
         )}
       </section>
 
+      {celoStatus.depositConfigured && depositAddr && (
+        <section className="surface-card rounded-2xl p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-display text-sm font-bold flex items-center gap-1.5">
+              <WalletIcon className="w-4 h-4 text-emerald-400" />
+              {isMiniPayBrowser
+                ? 'Deposit from MiniPay'
+                : 'Deposit from MiniPay / Web3 Wallet'}
+            </h3>
+            <span className="text-[11px] text-[var(--c-muted)]">
+              {selectedRoute?.shortNetwork} · {selectedRoute?.symbol}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              type="number"
+              min="0.01"
+              step="0.01"
+              value={walletAmount}
+              onChange={(e) => setWalletAmount(e.target.value)}
+              placeholder="Amount"
+              className="w-28 min-h-[42px] rounded-xl surface-muted px-3 text-sm num outline-none focus:ring-2 focus:ring-[var(--c-accent)]"
+            />
+            <button
+              type="button"
+              disabled={walletBusy || !hasInjectedWallet}
+              onClick={() => void handleWalletDeposit()}
+              className="btn-primary flex-1 min-h-[42px] rounded-xl px-4 text-xs font-semibold disabled:opacity-50"
+            >
+              {walletBusy
+                ? 'Confirm in wallet...'
+                : hasInjectedWallet
+                  ? `Send ${selectedRoute?.symbol} on ${selectedRoute?.shortNetwork}`
+                  : 'Open in MiniPay or MetaMask browser'}
+            </button>
+          </div>
+          {onramperKey && (
+            <a
+              href={`https://buy.onramper.com/?apiKey=${encodeURIComponent(onramperKey)}&onlyCryptos=usdc_celo&wallets=celo_usdc:${depositAddr}`}
+              target="_blank"
+              rel="noreferrer"
+              className="btn-lilac w-full min-h-[42px] rounded-xl px-4 text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+            >
+              Buy with Card / Bank via Onramper
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          )}
+        </section>
+      )}
+
       {usdcDeposits.length > 0 && (
         <section className="space-y-2">
           <h3 className="font-display text-sm font-bold">
-            Recent incoming USDC
+            Recent incoming USDC / stablecoins
           </h3>
           <div className="surface-card rounded-2xl divide-y divide-[var(--c-border)]">
-            {usdcDeposits.slice(0, 5).map((t) => (
-              <div
-                key={t.id}
-                className="p-4 flex items-center justify-between gap-3"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-9 h-9 rounded-full surface-muted flex items-center justify-center shrink-0">
-                    <ArrowDownLeft className="w-4 h-4 text-emerald-400" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-sm font-semibold">USDC received</div>
-                    <div className="text-xs text-[var(--c-muted)] num">
-                      {shortDate(t.createdAt)} · {t.status === 'COMPLETED' ? 'Confirmed' : t.status}
+            {usdcDeposits.slice(0, 8).map((t) => {
+              const info = describeAssetCode(t.asset, explorerBase);
+              return (
+                <div
+                  key={t.id}
+                  className="p-4 flex items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-full surface-muted flex items-center justify-center shrink-0">
+                      <ArrowDownLeft className="w-4 h-4 text-emerald-400" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold">{info.label}</div>
+                      <div className="text-xs text-[var(--c-muted)] num">
+                        {shortDate(t.createdAt)} ·{' '}
+                        {t.status === 'COMPLETED' ? 'Confirmed' : t.status}
+                      </div>
                     </div>
                   </div>
-                </div>
-                <div className="text-right shrink-0">
-                  <div className="num text-sm font-bold text-emerald-400">
-                    +{formatUsdc(t.amountAsset)}
+                  <div className="text-right shrink-0">
+                    <div className="num text-sm font-bold text-emerald-400">
+                      +{formatUsdc(t.amountAsset)}
+                    </div>
+                    <a
+                      href={`${info.explorerUrl}/tx/${t.txHash}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--c-lilac)] hover:underline"
+                    >
+                      Receipt
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
                   </div>
-                  <a
-                    href={`${explorerBase}/tx/${t.txHash}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--c-lilac)] hover:underline"
-                  >
-                    Receipt
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       )}
@@ -1096,9 +1465,11 @@ export const UsdcReceivePage: React.FC<{
           <ArrowLeft className="w-4 h-4" />
         </button>
         <div>
-          <h1 className="font-display text-lg font-bold">Receive USDC</h1>
+          <h1 className="font-display text-lg font-bold">
+            Deposit USDC / Stablecoins
+          </h1>
           <p className="text-xs text-[var(--c-muted)]">
-            {celoStatus?.network || 'Celo Mainnet'} · Digital dollar account
+            Bybit (Base · Arbitrum · Polygon · Optimism) &amp; MiniPay (Celo)
           </p>
         </div>
       </div>
@@ -1129,58 +1500,160 @@ export const UsdcConvertPage: React.FC<{
   onNotify: (msg: string, bad?: boolean) => void;
 }> = ({ wallet, onBack, onNavigate, onRefresh, onReviewThenPin, onNotify }) => {
   const heldUsdc = Number(wallet.usdcBalance || 0);
+  const heldNaira = Number(wallet.available || 0);
+
+  const [direction, setDirection] = useState<'USDC_TO_NGN' | 'NGN_TO_USDC'>(
+    'USDC_TO_NGN',
+  );
   const [amount, setAmount] = useState(
     heldUsdc > 0 ? String(Math.min(heldUsdc, 10)) : '',
   );
-  const [quote, setQuote] = useState<UsdcQuoteResult | null>(null);
+  const [usdcQuote, setUsdcQuote] = useState<UsdcQuoteResult | null>(null);
+  const [ngnQuote, setNgnQuote] = useState<NgnToUsdcQuoteResult | null>(null);
   const [quoting, setQuoting] = useState(false);
 
   const numAmount = Number(amount || 0);
 
+  const switchDirection = (next: 'USDC_TO_NGN' | 'NGN_TO_USDC') => {
+    setDirection(next);
+    if (next === 'USDC_TO_NGN') {
+      setAmount(heldUsdc > 0 ? String(Math.min(heldUsdc, 10)) : '');
+    } else {
+      setAmount(heldNaira >= 100 ? String(Math.min(heldNaira, 5000)) : '');
+    }
+  };
+
   useEffect(() => {
-    const previewAmt = numAmount >= 0.01 ? numAmount : 1;
     let active = true;
     setQuoting(true);
-    apiCall<UsdcQuoteResult>('/celo/usdc/quote', {
-      method: 'POST',
-      body: JSON.stringify({ amount: previewAmt }),
-    })
-      .then((q) => {
-        if (active) setQuote(q);
+    if (direction === 'USDC_TO_NGN') {
+      const previewAmt = numAmount >= 0.01 ? numAmount : 1;
+      apiCall<UsdcQuoteResult>('/celo/usdc/quote', {
+        method: 'POST',
+        body: JSON.stringify({ amount: previewAmt }),
       })
-      .catch(() => {})
-      .finally(() => {
-        if (active) setQuoting(false);
-      });
+        .then((q) => {
+          if (active) setUsdcQuote(q);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (active) setQuoting(false);
+        });
+    } else {
+      const previewAmt = numAmount >= 100 ? numAmount : 1000;
+      apiCall<NgnToUsdcQuoteResult>('/celo/ngn-to-usdc/quote', {
+        method: 'POST',
+        body: JSON.stringify({ amount: previewAmt }),
+      })
+        .then((q) => {
+          if (active) setNgnQuote(q);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (active) setQuoting(false);
+        });
+    }
     return () => {
       active = false;
     };
-  }, [numAmount]);
+  }, [direction, numAmount]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!(numAmount >= 0.01)) {
-      return onNotify('Minimum conversion is 0.01 USDC', true);
+    if (direction === 'USDC_TO_NGN') {
+      if (!(numAmount >= 0.01)) {
+        return onNotify('Minimum conversion is 0.01 USDC', true);
+      }
+      if (numAmount > heldUsdc) {
+        return onNotify('Insufficient USDC balance', true);
+      }
+
+      try {
+        const freshQuote = await apiCall<UsdcQuoteResult>('/celo/usdc/quote', {
+          method: 'POST',
+          body: JSON.stringify({ amount: numAmount }),
+        });
+
+        onReviewThenPin({
+          screenTitle: 'Review conversion',
+          summaryVerb: 'Converting USDC to Naira',
+          summaryTarget: 'to your AJO Naira wallet',
+          title: `Convert ${formatUsdc(freshQuote.amountUsdc)}`,
+          subtitle: 'Credits your available AJO Naira balance',
+          amount: freshQuote.netNgn,
+          rows: [
+            { label: 'USDC amount', value: formatUsdc(freshQuote.amountUsdc) },
+            {
+              label: 'Exchange rate',
+              value: `1 USDC = ₦${freshQuote.rateNgnPerUsdc.toLocaleString('en-NG')}`,
+            },
+            {
+              label: 'Conversion fee',
+              value: `${naira(freshQuote.feeNgn)} (${(freshQuote.feeBps / 100).toFixed(2)}%)`,
+            },
+            { label: 'Destination', value: 'AJO Naira Wallet' },
+            { label: 'You receive', value: naira(freshQuote.netNgn) },
+          ],
+          back: 'convert-usdc',
+          pinLabel: `to convert ${formatUsdc(freshQuote.amountUsdc)}`,
+          exec: async (pin) => {
+            const res = await apiCall('/celo/usdc/convert', {
+              method: 'POST',
+              body: JSON.stringify({ amount: freshQuote.amountUsdc, pin }),
+            });
+            await onRefresh();
+            return {
+              title: 'USDC converted to Naira',
+              amount: Number(res.netNgn || freshQuote.netNgn),
+              reference: res.reference,
+              status: res.status || 'COMPLETED',
+              fee: naira(Number(res.feeNgn ?? freshQuote.feeNgn)),
+              details: [
+                {
+                  label: 'USDC converted',
+                  value: formatUsdc(Number(res.amountUsdc || freshQuote.amountUsdc)),
+                },
+                {
+                  label: 'Exchange rate',
+                  value: `1 USDC = ₦${Number(res.rateNgnPerUsdc || freshQuote.rateNgnPerUsdc).toLocaleString('en-NG')}`,
+                },
+                { label: 'Credited to', value: 'AJO Naira Wallet' },
+              ],
+              back: 'wallet',
+            };
+          },
+        });
+      } catch (err: any) {
+        onNotify(err?.message || 'Unable to preview conversion', true);
+      }
+      return;
     }
-    if (numAmount > heldUsdc) {
-      return onNotify('Insufficient USDC balance', true);
+
+    if (!(numAmount >= 100)) {
+      return onNotify('Minimum conversion is ₦100', true);
+    }
+    if (numAmount > heldNaira) {
+      return onNotify('Insufficient Naira balance', true);
     }
 
     try {
-      const freshQuote = await apiCall<UsdcQuoteResult>('/celo/usdc/quote', {
-        method: 'POST',
-        body: JSON.stringify({ amount: numAmount }),
-      });
+      const freshQuote = await apiCall<NgnToUsdcQuoteResult>(
+        '/celo/ngn-to-usdc/quote',
+        {
+          method: 'POST',
+          body: JSON.stringify({ amount: numAmount }),
+        },
+      );
 
       onReviewThenPin({
         screenTitle: 'Review conversion',
-        summaryVerb: 'Converting USDC to Naira',
-        summaryTarget: 'to your AJO Naira wallet',
-        title: `Convert ${formatUsdc(freshQuote.amountUsdc)}`,
-        subtitle: 'Credits your available AJO Naira balance',
-        amount: freshQuote.netNgn,
+        summaryVerb: 'Converting Naira to USDC',
+        summaryTarget: 'to your USDC balance',
+        title: `Convert ${naira(freshQuote.amountNgn)}`,
+        subtitle: 'Credits your USDC balance',
+        amount: freshQuote.amountNgn,
         rows: [
-          { label: 'USDC amount', value: formatUsdc(freshQuote.amountUsdc) },
+          { label: 'Naira amount', value: naira(freshQuote.amountNgn) },
           {
             label: 'Exchange rate',
             value: `1 USDC = ₦${freshQuote.rateNgnPerUsdc.toLocaleString('en-NG')}`,
@@ -1189,33 +1662,35 @@ export const UsdcConvertPage: React.FC<{
             label: 'Conversion fee',
             value: `${naira(freshQuote.feeNgn)} (${(freshQuote.feeBps / 100).toFixed(2)}%)`,
           },
-          { label: 'Destination', value: 'AJO Naira Wallet' },
-          { label: 'You receive', value: naira(freshQuote.netNgn) },
+          { label: 'Destination', value: 'USDC Balance' },
+          { label: 'You receive', value: formatUsdc(freshQuote.netUsdc) },
         ],
         back: 'convert-usdc',
-        pinLabel: `to convert ${formatUsdc(freshQuote.amountUsdc)}`,
+        pinLabel: `to convert ${naira(freshQuote.amountNgn)} to USDC`,
         exec: async (pin) => {
-          const res = await apiCall('/celo/usdc/convert', {
+          const res = await apiCall('/celo/ngn-to-usdc/convert', {
             method: 'POST',
-            body: JSON.stringify({ amount: freshQuote.amountUsdc, pin }),
+            body: JSON.stringify({ amount: freshQuote.amountNgn, pin }),
           });
           await onRefresh();
+          const receivedUsdc = Number(res.netUsdc || freshQuote.netUsdc);
           return {
-            title: 'USDC converted to Naira',
-            amount: Number(res.netNgn || freshQuote.netNgn),
+            title: 'Naira converted to USDC',
+            amount: 0,
+            amountDisplay: formatUsdc(receivedUsdc),
             reference: res.reference,
             status: res.status || 'COMPLETED',
             fee: naira(Number(res.feeNgn ?? freshQuote.feeNgn)),
             details: [
               {
-                label: 'USDC converted',
-                value: formatUsdc(Number(res.amountUsdc || freshQuote.amountUsdc)),
+                label: 'Naira converted',
+                value: naira(Number(res.amountNgn || freshQuote.amountNgn)),
               },
               {
                 label: 'Exchange rate',
                 value: `1 USDC = ₦${Number(res.rateNgnPerUsdc || freshQuote.rateNgnPerUsdc).toLocaleString('en-NG')}`,
               },
-              { label: 'Credited to', value: 'AJO Naira Wallet' },
+              { label: 'Credited to', value: 'USDC Balance' },
             ],
             back: 'wallet',
           };
@@ -1225,6 +1700,12 @@ export const UsdcConvertPage: React.FC<{
       onNotify(err?.message || 'Unable to preview conversion', true);
     }
   };
+
+  const isUsdcToNgn = direction === 'USDC_TO_NGN';
+  const activeQuote = isUsdcToNgn ? usdcQuote : ngnQuote;
+  const canSubmit = isUsdcToNgn
+    ? heldUsdc > 0 && numAmount >= 0.01 && numAmount <= heldUsdc
+    : heldNaira >= 100 && numAmount >= 100 && numAmount <= heldNaira;
 
   return (
     <form onSubmit={handleSubmit} className="max-w-lg mx-auto space-y-5">
@@ -1238,45 +1719,76 @@ export const UsdcConvertPage: React.FC<{
           <ArrowLeft className="w-4 h-4" />
         </button>
         <div>
-          <h1 className="font-display text-lg font-bold">Convert to Naira</h1>
+          <h1 className="font-display text-lg font-bold">Convert currency</h1>
           <p className="text-xs text-[var(--c-muted)]">
-            Move USDC into your spendable AJO Naira wallet when ready
+            {isUsdcToNgn
+              ? 'Move USDC into your spendable AJO Naira wallet'
+              : 'Convert spendable Naira into USDC'}
           </p>
         </div>
       </div>
 
+      <div className="grid grid-cols-2 gap-1.5 surface-card rounded-2xl p-1.5">
+        <button
+          type="button"
+          onClick={() => switchDirection('USDC_TO_NGN')}
+          className={`min-h-[40px] rounded-xl text-xs font-semibold transition-colors ${
+            isUsdcToNgn
+              ? 'btn-lilac'
+              : 'text-[var(--c-muted)] hover:text-[var(--c-text)]'
+          }`}
+        >
+          USDC → Naira
+        </button>
+        <button
+          type="button"
+          onClick={() => switchDirection('NGN_TO_USDC')}
+          className={`min-h-[40px] rounded-xl text-xs font-semibold transition-colors ${
+            !isUsdcToNgn
+              ? 'btn-lilac'
+              : 'text-[var(--c-muted)] hover:text-[var(--c-text)]'
+          }`}
+        >
+          Naira → USDC
+        </button>
+      </div>
+
       <div className="surface-card rounded-2xl p-4 flex items-center justify-between gap-3">
         <div>
-          <div className="text-xs text-[var(--c-muted)]">Available USDC</div>
+          <div className="text-xs text-[var(--c-muted)]">
+            {isUsdcToNgn ? 'Available USDC' : 'Available Naira'}
+          </div>
           <div className="num text-xl font-extrabold mt-0.5">
-            {formatUsdc(heldUsdc)}
+            {isUsdcToNgn ? formatUsdc(heldUsdc) : naira(heldNaira)}
           </div>
         </div>
         <button
           type="button"
-          onClick={() => onNavigate('receive-usdc')}
+          onClick={() => onNavigate(isUsdcToNgn ? 'receive-usdc' : 'fund')}
           className="text-xs font-semibold text-[var(--c-lilac)] hover:underline"
         >
-          Receive USDC
+          {isUsdcToNgn ? 'Receive USDC' : 'Add money'}
         </button>
       </div>
 
       <div>
         <label className="block text-xs text-[var(--c-muted)] mb-1.5">
-          Amount to convert (USDC)
+          {isUsdcToNgn
+            ? 'Amount to convert (USDC)'
+            : 'Amount to convert (₦)'}
         </label>
         <input
           type="number"
-          min={0.01}
-          step="0.01"
-          max={100000}
+          min={isUsdcToNgn ? 0.01 : 100}
+          step={isUsdcToNgn ? '0.01' : '1'}
+          max={isUsdcToNgn ? 100000 : 10000000}
           required
           value={amount}
           onChange={(e) => setAmount(e.target.value)}
-          placeholder="0.00"
+          placeholder={isUsdcToNgn ? '0.00' : '1000'}
           className="w-full min-h-[48px] rounded-xl surface-card px-3.5 text-base font-semibold num outline-none focus:ring-2 focus:ring-[var(--c-accent)]"
         />
-        {heldUsdc > 0 && (
+        {isUsdcToNgn && heldUsdc > 0 && (
           <div className="flex flex-wrap gap-2 mt-2">
             {(
               [
@@ -1296,45 +1808,77 @@ export const UsdcConvertPage: React.FC<{
             ))}
           </div>
         )}
+        {!isUsdcToNgn && heldNaira >= 100 && (
+          <div className="flex flex-wrap gap-2 mt-2">
+            {(
+              [
+                ['₦1,000', 1000],
+                ['₦5,000', 5000],
+                ['Half', Math.floor(heldNaira * 0.5)],
+                ['All', Math.floor(heldNaira)],
+              ] as const
+            )
+              .filter(([, val]) => val >= 100 && val <= heldNaira)
+              .map(([label, val]) => (
+                <button
+                  key={label}
+                  type="button"
+                  onClick={() => setAmount(String(val))}
+                  className="min-h-[34px] rounded-full surface-card px-4 text-xs font-semibold hover:bg-[var(--c-surface-2)]"
+                >
+                  {label}
+                </button>
+              ))}
+          </div>
+        )}
       </div>
 
-      {quote && (
+      {activeQuote && (
         <div className="surface-card rounded-2xl px-4 divide-y divide-[var(--c-border)] text-sm">
           <div className="py-3 flex items-center justify-between">
             <span className="text-[var(--c-muted)]">Exchange rate</span>
             <span className="num font-semibold">
-              1 USDC = ₦{quote.rateNgnPerUsdc.toLocaleString('en-NG')}
+              1 USDC = ₦{activeQuote.rateNgnPerUsdc.toLocaleString('en-NG')}
             </span>
           </div>
           <div className="py-3 flex items-center justify-between">
             <span className="text-[var(--c-muted)]">
-              Fee ({(quote.feeBps / 100).toFixed(2)}%)
+              Fee ({(activeQuote.feeBps / 100).toFixed(2)}%)
             </span>
             <span className="num font-semibold">
-              {numAmount >= 0.01 ? naira(quote.feeNgn) : '₦0'}
+              {(isUsdcToNgn ? numAmount >= 0.01 : numAmount >= 100)
+                ? naira(activeQuote.feeNgn)
+                : '₦0'}
             </span>
           </div>
           <div className="py-3 flex items-center justify-between">
-            <span className="text-[var(--c-muted)]">Credited to AJO wallet</span>
+            <span className="text-[var(--c-muted)]">
+              {isUsdcToNgn ? 'Credited to Naira balance' : 'Credited to USDC balance'}
+            </span>
             <span className="num font-bold text-emerald-400">
               {quoting
                 ? 'Updating...'
-                : numAmount >= 0.01
-                  ? naira(quote.netNgn)
-                  : '₦0'}
+                : isUsdcToNgn
+                  ? numAmount >= 0.01 && usdcQuote
+                    ? naira(usdcQuote.netNgn)
+                    : '₦0'
+                  : numAmount >= 100 && ngnQuote
+                    ? formatUsdc(ngnQuote.netUsdc)
+                    : '0.00 USDC'}
             </span>
           </div>
         </div>
       )}
 
       <div className="surface-card rounded-2xl p-4 text-xs text-[var(--c-muted)] leading-relaxed">
-        Converted Naira goes straight into your AJO wallet balance so you can
-        pay Ajo contributions, transfer to members, or withdraw to your bank.
+        {isUsdcToNgn
+          ? 'Converted Naira goes straight into your AJO wallet balance so you can pay Ajo contributions, transfer to members, or withdraw to your bank.'
+          : 'Converted USDC sits in your USDC balance and can be converted back to Naira anytime.'}
       </div>
 
       <button
         type="submit"
-        disabled={heldUsdc <= 0 || numAmount <= 0 || numAmount > heldUsdc}
+        disabled={!canSubmit}
         className="btn-primary w-full min-h-[48px] rounded-xl text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
       >
         <ArrowLeftRight className="w-4 h-4" />

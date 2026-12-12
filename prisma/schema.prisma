@@ -24,6 +24,8 @@ enum CommunityStatus {
   ACTIVE
   COMPLETED
   SUSPENDED
+  CANCELLED
+  ARCHIVED
 }
 
 enum CommunityVisibility {
@@ -133,33 +135,39 @@ model Transaction {
 }
 
 model Community {
-  startedAt DateTime?
-  drawnAt   DateTime?
-  id                 String              @id @default(uuid())
-  ownerId             String
-  name                String
-  contributionAmount  Decimal             @db.Decimal(18,2)
-  frequency           Frequency
-  memberLimit         Int
-  payoutOrder         PayoutOrder
-  visibility          CommunityVisibility
-  graceDays           Int
-  currentCycle        Int                 @default(1)
-  status              CommunityStatus
-  createdAt           DateTime            @default(now())
+  startedAt             DateTime?
+  drawnAt               DateTime?
+  cancelledAt           DateTime?
+  archivedAt            DateTime?
+  renewalPromptPostedAt DateTime?
+  renewedToId           String?
+  id                    String              @id @default(uuid())
+  ownerId               String
+  name                  String
+  contributionAmount    Decimal             @db.Decimal(18,2)
+  frequency             Frequency
+  memberLimit           Int
+  payoutOrder           PayoutOrder
+  visibility            CommunityVisibility
+  graceDays             Int
+  currentCycle          Int                 @default(1)
+  status                CommunityStatus
+  createdAt             DateTime            @default(now())
 
-  members             CommunityMember[]
-  messages            Message[]
-  contributions       Contribution[]
+  members               CommunityMember[]
+  messages              Message[]
+  contributions         Contribution[]
 }
 
 model CommunityMember {
-  id            String       @id @default(uuid())
+  id           String       @id @default(uuid())
   communityId  String
   userId       String
   position     Int
   status       MemberStatus @default(ACTIVE)
   joinedAt     DateTime     @default(now())
+  endDecision  String?
+  endDecidedAt DateTime?
 
   community    Community    @relation(fields: [communityId], references: [id])
   user         User         @relation(fields: [userId], references: [id])
@@ -252,11 +260,18 @@ model Notification {
 }
 
 model FormerMember {
-  id          String   @id @default(uuid())
-  communityId String
-  userId      String
-  reason      String?
-  removedAt   DateTime @default(now())
+  id               String   @id @default(uuid())
+  communityId      String
+  userId           String
+  username         String?
+  displayName      String?
+  finalScore       Int?
+  payoutPosition   Int?
+  totalContributed Decimal? @db.Decimal(18,2)
+  totalCollected   Decimal? @db.Decimal(18,2)
+  decision         String?
+  reason           String?
+  removedAt        DateTime @default(now())
 }
 
 enum LendDirection {

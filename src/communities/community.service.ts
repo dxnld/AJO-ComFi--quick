@@ -1,10 +1,14 @@
-import { Injectable, BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { Injectable, BadRequestException, ForbiddenException, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
 import { Frequency, PayoutOrder, CommunityVisibility } from '@prisma/client';
+import { CommunityLifecycleService } from './community-lifecycle.service';
 
 @Injectable()
 export class CommunityService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    @Optional() private lifecycle?: CommunityLifecycleService,
+  ) {}
 
   async create(
     ownerId: string,
@@ -114,14 +118,18 @@ export class CommunityService {
   }
 
   async findAll(q?: string) {
-    const communities = await this.prisma.community.findMany({
+    const rawCommunities = await this.prisma.community.findMany({
       where: {
         visibility: 'PUBLIC',
+        status: { in: ['FILLING', 'ACTIVE', 'COMPLETED'] },
         ...(q ? { name: { contains: q.trim(), mode: 'insensitive' } } : {}),
       },
       orderBy: { createdAt: 'desc' },
       include: { members: true },
     });
+    const communities = rawCommunities.filter(
+      (c: any) => c.status !== 'ARCHIVED' && c.status !== 'CANCELLED',
+    );
     const agentMap = await this.getAgentMembershipsByCommunity(
       communities.map((c: any) => c.id),
     );
@@ -147,13 +155,17 @@ export class CommunityService {
       memberships.map((m) => [m.communityId, m]),
     );
     const memberIds = Array.from(memberMap.keys());
-    const all = await this.prisma.community.findMany({
+    const rawAll = await this.prisma.community.findMany({
       where: {
         OR: [{ ownerId: userId }, { id: { in: memberIds } }],
+        status: { in: ['FILLING', 'ACTIVE', 'COMPLETED'] },
       },
       orderBy: { createdAt: 'desc' },
       include: { members: true },
     });
+    const all = rawAll.filter(
+      (c: any) => c.status !== 'ARCHIVED' && c.status !== 'CANCELLED',
+    );
     const agentMap = await this.getAgentMembershipsByCommunity(
       all.map((c: any) => c.id),
     );
@@ -211,9 +223,41 @@ export class CommunityService {
     if (!me && c.ownerId !== userId) {
       throw new ForbiddenException('Only members can view former members');
     }
-    return this.prisma.formerMember.findMany({
+    const rows: any[] = await this.prisma.formerMember.findMany({
       where: { communityId },
-      orderBy: { removedAt: 'desc' },
+      orderBy: [{ payoutPosition: 'asc' }, { removedAt: 'desc' }],
+    });
+    const missingUserIds = Array.from(
+      new Set(rows.filter((r) => !r.username).map((r) => r.userId)),
+    );
+    const missingUsers = missingUserIds.length
+      ? await this.prisma.user.findMany({
+          where: { id: { in: missingUserIds } },
+          select: { id: true, username: true, displayName: true, ajoScore: true },
+        })
+      : [];
+    const uMap = new Map(missingUsers.map((u) => [u.id, u]));
+    return rows.map((f) => {
+      const u = uMap.get(f.userId);
+      return {
+        id: f.id,
+        userId: f.userId,
+        username: f.username || u?.username || 'member',
+        displayName: f.displayName || u?.displayName || 'Member',
+        finalScore: f.finalScore ?? u?.ajoScore ?? 500,
+        payoutPosition: f.payoutPosition ?? null,
+        totalContributed:
+          f.totalContributed !== null && f.totalContributed !== undefined
+            ? Number(f.totalContributed)
+            : null,
+        totalCollected:
+          f.totalCollected !== null && f.totalCollected !== undefined
+            ? Number(f.totalCollected)
+            : null,
+        decision: f.decision || f.reason || 'ARCHIVED',
+        reason: f.reason || null,
+        removedAt: f.removedAt,
+      };
     });
   }
 
@@ -228,8 +272,11 @@ export class CommunityService {
     if (c.visibility === 'PRIVATE' && !isMember && c.ownerId !== userId) {
       throw new ForbiddenException('Private circle');
     }
+    if (this.lifecycle && (isMember || c.ownerId === userId)) {
+      await this.lifecycle.ensureCompletionPromptIfEligible(communityId).catch(() => false);
+    }
     const userIds = membersList.map((m) => m.userId);
-    const [users, agentMap] = await Promise.all([
+    const [users, agentMap, lifecycle] = await Promise.all([
       userIds.length
         ? this.prisma.user.findMany({
             where: { id: { in: userIds } },
@@ -237,6 +284,9 @@ export class CommunityService {
           })
         : [],
       this.getAgentMembershipsByCommunity([communityId]),
+      this.lifecycle && (isMember || c.ownerId === userId)
+        ? this.lifecycle.computeLifecycleSnapshot(communityId, userId).catch(() => null)
+        : Promise.resolve(null),
     ]);
     const agentRows = agentMap.get(communityId) || [];
     const userMap = new Map(users.map((u) => [u.id, u]));
@@ -247,6 +297,7 @@ export class CommunityService {
       agentCount: agentRows.length,
       isMember,
       isOwner: c.ownerId === userId,
+      lifecycle,
       members: membersList
         .slice()
         .sort((a, b) => a.position - b.position)
@@ -255,6 +306,8 @@ export class CommunityService {
           position: c.drawnAt ? m.position : null,
           status: m.status,
           joinedAt: m.joinedAt,
+          endDecision: m.endDecision || null,
+          endDecidedAt: m.endDecidedAt || null,
           username: userMap.get(m.userId)?.username || 'member',
           displayName: userMap.get(m.userId)?.displayName || 'Member',
           ajoScore: userMap.get(m.userId)?.ajoScore ?? 500,

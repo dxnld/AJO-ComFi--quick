@@ -1,15 +1,19 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Archive,
   ArrowLeft,
+  Ban,
   Bell,
   Calendar,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   ChevronUp,
   Info,
   ListOrdered,
   Lock,
+  LogOut,
   MessageSquare,
   MoreVertical,
   Plus,
@@ -20,7 +24,6 @@ import {
   Shuffle,
   SlidersHorizontal,
   Users,
-  X,
 } from 'lucide-react';
 import {
   createRealtimeClient,
@@ -28,6 +31,7 @@ import {
 } from '@neon/realtime/client';
 import { apiCall, naira, shortDate } from '../api';
 import {
+  ArchivedCircleItem,
   CircleMessage,
   CircleProgress,
   CommunityDetail,
@@ -60,7 +64,32 @@ export const CirclesListView: React.FC<{
   onJoinCircle,
   onOpenCreate,
 }) => {
+  const [listMode, setListMode] = useState<'active' | 'archive'>('active');
+  const [archivedCircles, setArchivedCircles] = useState<ArchivedCircleItem[]>([]);
+  const [archiveLoading, setArchiveLoading] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    setArchiveLoading(true);
+    apiCall<ArchivedCircleItem[]>('/communities/archive')
+      .then((rows) => {
+        if (active) setArchivedCircles(Array.isArray(rows) ? rows : []);
+      })
+      .catch(() => {
+        if (active) setArchivedCircles([]);
+      })
+      .finally(() => {
+        if (active) setArchiveLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [myCircles]);
+
   const joinedIds = new Set(myCircles.map((c) => c.id));
+  const activeCircles = myCircles.filter(
+    (c) => c.status !== 'CANCELLED' && c.status !== 'ARCHIVED',
+  );
   const query = circleQ.trim().toLowerCase();
   const matchingPublic = query
     ? publicCircles.filter(
@@ -71,159 +100,284 @@ export const CirclesListView: React.FC<{
       )
     : [];
 
+  const decisionLabel = (d?: string | null) => {
+    if (d === 'JOIN_AGAIN') return 'Joined again';
+    if (d === 'EXITED') return 'Exited group';
+    if (d === 'ADMIN_JOIN_AGAIN') return 'Admin · Joined again';
+    if (d === 'ADMIN_CLOSED') return 'Admin · Closed last';
+    return 'Archived';
+  };
+
   return (
     <div className="max-w-2xl mx-auto space-y-5 relative pb-16">
-      <h1 className="font-display text-2xl font-extrabold tracking-tight">
-        Circles
-      </h1>
-
-      <div className="relative">
-        <Search className="w-4 h-4 text-[var(--c-muted)] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
-        <input
-          type="search"
-          value={circleQ}
-          onChange={(e) => onSearchChange(e.target.value)}
-          placeholder="Find groups to join"
-          className="w-full min-h-[48px] rounded-full surface-card pl-11 pr-4 text-sm outline-none focus:ring-2 focus:ring-[var(--c-lilac)]"
-        />
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 min-w-0">
+          {listMode === 'archive' && (
+            <button
+              type="button"
+              onClick={() => setListMode('active')}
+              className="w-9 h-9 rounded-full surface-card flex items-center justify-center hover:bg-[var(--c-surface-2)] shrink-0"
+              aria-label="Back to circles"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </button>
+          )}
+          <h1 className="font-display text-2xl font-extrabold tracking-tight">
+            {listMode === 'archive' ? 'Archive' : 'Circles'}
+          </h1>
+        </div>
+        <button
+          type="button"
+          onClick={() =>
+            setListMode((m) => (m === 'archive' ? 'active' : 'archive'))
+          }
+          className={`min-h-[38px] px-3.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap inline-flex items-center gap-1.5 border ${
+            listMode === 'archive'
+              ? 'bg-[var(--c-accent)] text-[#0a120d] border-transparent'
+              : 'surface-card border-[var(--c-border)] text-[var(--c-text)] hover:bg-[var(--c-surface-2)]'
+          }`}
+        >
+          <Archive className="w-3.5 h-3.5" />
+          Archive ({archivedCircles.length})
+        </button>
       </div>
 
-      {query ? (
-        <div className="space-y-3">
-          <div className="text-[11px] font-bold tracking-wider uppercase text-[var(--c-muted)]">
-            GROUPS YOU CAN JOIN
-          </div>
-          {matchingPublic.length === 0 ? (
-            <div className="surface-card rounded-2xl p-5 text-xs text-[var(--c-muted)]">
-              No open public groups match "{circleQ}".
+      {listMode === 'archive' ? (
+        <div className="space-y-4">
+          <p className="text-xs text-[var(--c-muted)] leading-relaxed">
+            Closed groups and saved member records after every cycle and payout finished, plus groups cancelled before the draw.
+          </p>
+          {archiveLoading ? (
+            <div className="surface-card rounded-2xl p-6 text-xs text-[var(--c-muted)]">
+              Loading archive list...
             </div>
+          ) : archivedCircles.length === 0 ? (
+            <SpiderEmptyState
+              title="No archived groups yet"
+              body="When all cycles complete and the admin accepts last to close a group, the group and its member records appear here."
+            />
           ) : (
-            <div className="surface-card rounded-2xl divide-y divide-[var(--c-border)]">
-              {matchingPublic.map((c) => (
+            <div className="space-y-4">
+              {archivedCircles.map((item) => (
                 <div
-                  key={c.id}
-                  className="p-4 flex items-center justify-between gap-3"
+                  key={item.id}
+                  className="surface-card rounded-2xl p-4 sm:p-5 space-y-3.5"
                 >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-10 h-10 rounded-full surface-muted flex items-center justify-center font-display text-sm font-bold shrink-0">
-                      {c.name.charAt(0).toUpperCase()}
-                    </div>
+                  <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="text-sm font-bold truncate">{c.name}</div>
-                      <div className="text-xs text-[var(--c-muted)]">
-                        {naira(c.contributionAmount)} {c.frequency.toLowerCase()}{' '}
-                        ·{' '}
-                        <span className="num">
-                          {c.memberCount ?? 0} of {c.memberLimit}
-                        </span>{' '}
-                        joined
+                      <div className="text-base font-bold truncate">
+                        {item.name}
+                      </div>
+                      <div className="text-xs text-[var(--c-muted)] mt-0.5 num">
+                        {naira(item.contributionAmount)} ·{' '}
+                        {item.frequency.toLowerCase()} ·{' '}
+                        {item.status === 'CANCELLED'
+                          ? `Cancelled ${shortDate(item.cancelledAt || item.createdAt)}`
+                          : `Closed ${shortDate(item.archivedAt || item.createdAt)}`}
                       </div>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => onOpenCircle(item.id)}
+                      className="min-h-[38px] px-3.5 rounded-xl surface-muted text-xs font-semibold hover:bg-[var(--c-surface-2)] shrink-0 whitespace-nowrap"
+                    >
+                      Open
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onJoinCircle(c.id)}
-                    className="min-h-[36px] rounded-full surface-muted px-4 text-xs font-semibold hover:bg-[var(--c-accent)] hover:text-white transition-colors shrink-0 inline-flex items-center gap-1"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    Join
-                  </button>
+
+                  {item.members.length > 0 ? (
+                    <div className="divide-y divide-[var(--c-border)] border-t border-[var(--c-border)] pt-1">
+                      {item.members.map((m) => (
+                        <div
+                          key={m.id}
+                          className="py-2.5 flex items-center justify-between gap-3 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-semibold truncate">
+                              {m.displayName || m.username} (@{m.username})
+                            </div>
+                            <div className="text-[11px] text-[var(--c-muted)] num">
+                              {m.payoutPosition ? `Turn #${m.payoutPosition} · ` : ''}
+                              {decisionLabel(m.decision)}
+                              {typeof m.totalCollected === 'number' && m.totalCollected > 0
+                                ? ` · Collected ${naira(m.totalCollected)}`
+                                : ''}
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <div className="num font-bold">{m.finalScore}</div>
+                            <div className="text-[10px] text-[var(--c-muted)]">
+                              Ajo Score
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="text-xs text-[var(--c-muted)] border-t border-[var(--c-border)] pt-2.5">
+                      {item.status === 'CANCELLED'
+                        ? 'Cancelled by admin before payout draw.'
+                        : 'No saved member archive entries.'}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
           )}
-          <p className="text-xs text-[var(--c-muted)] leading-relaxed">
-            Only open groups you have not joined show up. Full and private
-            groups are hidden.
-          </p>
         </div>
-      ) : myCircles.length === 0 ? (
-        <SpiderEmptyState
-          title="No circles yet"
-          body="Search for a group to join, or start your own with the green button."
-        />
       ) : (
-        <div className="space-y-3">
-          <div className="text-[11px] font-bold tracking-wider uppercase text-[var(--c-muted)]">
-            YOUR CIRCLES
+        <>
+          <div className="relative">
+            <Search className="w-4 h-4 text-[var(--c-muted)] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={circleQ}
+              onChange={(e) => onSearchChange(e.target.value)}
+              placeholder="Find groups to join"
+              className="w-full min-h-[48px] rounded-full surface-card pl-11 pr-4 text-sm outline-none focus:ring-2 focus:ring-[var(--c-lilac)]"
+            />
           </div>
-          <div className="surface-card rounded-2xl divide-y divide-[var(--c-border)]">
-            {myCircles.map((c) => (
-              <button
-                key={c.id}
-                type="button"
-                onClick={() => onOpenCircle(c.id)}
-                className="w-full text-left p-4 flex items-center justify-between gap-3 hover:bg-[var(--c-surface-2)] first:rounded-t-2xl last:rounded-b-2xl"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-full surface-muted flex items-center justify-center font-display text-sm font-bold text-[var(--c-lilac)] shrink-0">
-                    {c.name.charAt(0).toUpperCase()}
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-sm font-bold truncate">{c.name}</div>
-                    <div className="text-xs text-[var(--c-muted)]">
-                      {naira(c.contributionAmount)} · {c.frequency.toLowerCase()}
-                    </div>
-                  </div>
-                </div>
-                <ChevronRight className="w-4 h-4 text-[var(--c-muted)] shrink-0" />
-              </button>
-            ))}
-          </div>
-          <p className="text-xs text-[var(--c-muted)] leading-relaxed">
-            Only groups you have joined appear here. Use the search bar to find
-            others.
-          </p>
-        </div>
-      )}
 
-      {!query &&
-        publicCircles.filter((c) => !joinedIds.has(c.id) && c.status === 'FILLING')
-          .length > 0 && (
-          <div className="space-y-2.5 pt-2">
-            <div className="text-[11px] font-bold tracking-wider uppercase text-[var(--c-muted)]">
-              OPEN PUBLIC GROUPS
+          {query ? (
+            <div className="space-y-3">
+              <div className="text-[11px] font-bold tracking-wider uppercase text-[var(--c-muted)]">
+                GROUPS YOU CAN JOIN
+              </div>
+              {matchingPublic.length === 0 ? (
+                <div className="surface-card rounded-2xl p-5 text-xs text-[var(--c-muted)]">
+                  No open public groups match "{circleQ}".
+                </div>
+              ) : (
+                <div className="surface-card rounded-2xl divide-y divide-[var(--c-border)]">
+                  {matchingPublic.map((c) => (
+                    <div
+                      key={c.id}
+                      className="p-4 flex items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-10 h-10 rounded-full surface-muted flex items-center justify-center font-display text-sm font-bold shrink-0">
+                          {c.name.charAt(0).toUpperCase()}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold truncate">{c.name}</div>
+                          <div className="text-xs text-[var(--c-muted)]">
+                            {naira(c.contributionAmount)} {c.frequency.toLowerCase()}{' '}
+                            ·{' '}
+                            <span className="num">
+                              {c.memberCount ?? 0} of {c.memberLimit}
+                            </span>{' '}
+                            joined
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onJoinCircle(c.id)}
+                        className="min-h-[40px] rounded-full surface-muted px-4 text-xs font-semibold hover:bg-[var(--c-accent)] hover:text-white transition-colors shrink-0 inline-flex items-center gap-1"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Join
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <p className="text-xs text-[var(--c-muted)] leading-relaxed">
+                Only open groups you have not joined show up. Full and private
+                groups are hidden.
+              </p>
             </div>
-            <div className="surface-card rounded-2xl divide-y divide-[var(--c-border)]">
-              {publicCircles
-                .filter((c) => !joinedIds.has(c.id) && c.status === 'FILLING')
-                .map((c) => (
-                  <div
+          ) : activeCircles.length === 0 ? (
+            <SpiderEmptyState
+              title="No active circles yet"
+              body="Search for a group to join, or start your own with the green button."
+            />
+          ) : (
+            <div className="space-y-3">
+              <div className="text-[11px] font-bold tracking-wider uppercase text-[var(--c-muted)]">
+                YOUR CIRCLES
+              </div>
+              <div className="surface-card rounded-2xl divide-y divide-[var(--c-border)]">
+                {activeCircles.map((c) => (
+                  <button
                     key={c.id}
-                    className="p-4 flex items-center justify-between gap-3"
+                    type="button"
+                    onClick={() => onOpenCircle(c.id)}
+                    className="w-full text-left p-4 flex items-center justify-between gap-3 hover:bg-[var(--c-surface-2)] first:rounded-t-2xl last:rounded-b-2xl"
                   >
                     <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-10 h-10 rounded-full surface-muted flex items-center justify-center font-display text-sm font-bold shrink-0">
+                      <div className="w-10 h-10 rounded-full surface-muted flex items-center justify-center font-display text-sm font-bold text-[var(--c-lilac)] shrink-0">
                         {c.name.charAt(0).toUpperCase()}
                       </div>
                       <div className="min-w-0">
                         <div className="text-sm font-bold truncate">{c.name}</div>
                         <div className="text-xs text-[var(--c-muted)]">
-                          {naira(c.contributionAmount)} {c.frequency.toLowerCase()}{' '}
-                          ·{' '}
-                          <span className="num">
-                            {c.memberCount ?? 0} of {c.memberLimit}
-                          </span>{' '}
-                          joined
-                          {c.agentCount && c.agentCount > 0
-                            ? ` · ${c.agentCount} agent`
+                          {naira(c.contributionAmount)} · {c.frequency.toLowerCase()}
+                          {c.status === 'COMPLETED'
+                            ? ' · All cycles finished · Open chat'
                             : ''}
                         </div>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => onJoinCircle(c.id)}
-                      className="min-h-[36px] rounded-full surface-muted px-4 text-xs font-semibold hover:bg-[var(--c-accent)] hover:text-white transition-colors shrink-0 inline-flex items-center gap-1"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      Join
-                    </button>
-                  </div>
+                    <ChevronRight className="w-4 h-4 text-[var(--c-muted)] shrink-0" />
+                  </button>
                 ))}
+              </div>
+              <p className="text-xs text-[var(--c-muted)] leading-relaxed">
+                Only active and filling groups appear here. Closed groups move to Archive.
+              </p>
             </div>
-          </div>
-        )}
+          )}
+
+          {!query &&
+            publicCircles.filter((c) => !joinedIds.has(c.id) && c.status === 'FILLING')
+              .length > 0 && (
+              <div className="space-y-2.5 pt-2">
+                <div className="text-[11px] font-bold tracking-wider uppercase text-[var(--c-muted)]">
+                  OPEN PUBLIC GROUPS
+                </div>
+                <div className="surface-card rounded-2xl divide-y divide-[var(--c-border)]">
+                  {publicCircles
+                    .filter((c) => !joinedIds.has(c.id) && c.status === 'FILLING')
+                    .map((c) => (
+                      <div
+                        key={c.id}
+                        className="p-4 flex items-center justify-between gap-3"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-10 h-10 rounded-full surface-muted flex items-center justify-center font-display text-sm font-bold shrink-0">
+                            {c.name.charAt(0).toUpperCase()}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-sm font-bold truncate">{c.name}</div>
+                            <div className="text-xs text-[var(--c-muted)]">
+                              {naira(c.contributionAmount)} {c.frequency.toLowerCase()}{' '}
+                              ·{' '}
+                              <span className="num">
+                                {c.memberCount ?? 0} of {c.memberLimit}
+                              </span>{' '}
+                              joined
+                              {c.agentCount && c.agentCount > 0
+                                ? ` · ${c.agentCount} agent`
+                                : ''}
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onJoinCircle(c.id)}
+                          className="min-h-[40px] rounded-full surface-muted px-4 text-xs font-semibold hover:bg-[var(--c-accent)] hover:text-white transition-colors shrink-0 inline-flex items-center gap-1"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          Join
+                        </button>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            )}
+        </>
+      )}
 
       <button
         type="button"
@@ -506,6 +660,8 @@ export const CircleDetailView: React.FC<{
   const [memberFilter, setMemberFilter] = useState<'all' | 'humans' | 'agents'>(
     'all',
   );
+  const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
+  const [lifecycleBusy, setLifecycleBusy] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const loadAll = async () => {
@@ -748,6 +904,67 @@ export const CircleDetailView: React.FC<{
     }
   };
 
+  const handleCancelGroup = async () => {
+    setLifecycleBusy(true);
+    try {
+      await apiCall(`/communities/${communityId}/cancel`, {
+        method: 'POST',
+      });
+      setCancelConfirmOpen(false);
+      onNotify('Group cancelled before draw');
+      await Promise.all([loadAll(), onRefreshGlobal()]);
+    } catch (e: any) {
+      onNotify(e.message, true);
+    } finally {
+      setLifecycleBusy(false);
+    }
+  };
+
+  const handleEndDecision = async (decision: 'JOIN_AGAIN' | 'EXITED') => {
+    setLifecycleBusy(true);
+    try {
+      await apiCall(`/communities/${communityId}/end-decision`, {
+        method: 'POST',
+        body: JSON.stringify({ decision }),
+      });
+      onNotify(
+        decision === 'JOIN_AGAIN'
+          ? 'Saved choice: Join again for next round'
+          : 'Saved choice: Exit group',
+      );
+      await Promise.all([loadAll(), onRefreshGlobal()]);
+    } catch (e: any) {
+      onNotify(e.message, true);
+    } finally {
+      setLifecycleBusy(false);
+    }
+  };
+
+  const handleCloseAndArchive = async (
+    action: 'CLOSE_AND_ARCHIVE' | 'JOIN_AGAIN_AND_CLOSE',
+  ) => {
+    setLifecycleBusy(true);
+    try {
+      const res = await apiCall<{ renewedName?: string | null }>(
+        `/communities/${communityId}/close-archive`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ action }),
+        },
+      );
+      onNotify(
+        res?.renewedName
+          ? `Group archived & "${res.renewedName}" created`
+          : 'Group closed and member records saved to archive list',
+      );
+      await Promise.all([loadAll(), onRefreshGlobal()]);
+    } catch (e: any) {
+      onNotify(e.message, true);
+    } finally {
+      setLifecycleBusy(false);
+    }
+  };
+
   if (loading || !circle) {
     return (
       <div className="max-w-lg mx-auto surface-card rounded-2xl p-6 text-sm text-[var(--c-muted)]">
@@ -861,19 +1078,61 @@ export const CircleDetailView: React.FC<{
                 {naira(circle.contributionAmount)}
               </span>
               <span className="text-xs text-[var(--c-muted)]">
-                {circle.status === 'FILLING'
-                  ? `${totalJoinedCount}/${circle.memberLimit} joined${agentMembers.length > 0 ? ` · ${agentMembers.length} agent` : ''}`
-                  : progress?.finished
-                    ? 'All cycles complete'
-                    : !progress?.drawn
-                      ? 'Waiting for draw'
-                      : progress?.iContributed
-                        ? 'Paid this cycle'
-                        : `Grace: ${circle.graceDays} days`}
+                {circle.status === 'CANCELLED'
+                  ? 'Cancelled before draw'
+                  : circle.status === 'ARCHIVED'
+                    ? 'Closed & archived'
+                    : circle.status === 'FILLING'
+                      ? `${totalJoinedCount}/${circle.memberLimit} joined${agentMembers.length > 0 ? ` · ${agentMembers.length} agent` : ''}`
+                      : progress?.finished
+                        ? 'All cycles complete'
+                        : !progress?.drawn
+                          ? 'Waiting for draw'
+                          : progress?.iContributed
+                            ? 'Paid this cycle'
+                            : `Grace: ${circle.graceDays} days`}
               </span>
             </div>
 
-            {!circle.isMember && circle.status === 'FILLING' ? (
+            {circle.status === 'CANCELLED' ? (
+              <div className="rounded-xl surface-muted px-4 py-3 text-xs text-[var(--c-muted)] flex items-center gap-2">
+                <Ban className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>
+                  This group was cancelled by the admin before the payout draw.
+                </span>
+              </div>
+            ) : circle.status === 'ARCHIVED' ? (
+              <div className="space-y-2.5">
+                <div className="rounded-xl surface-muted px-4 py-3 text-xs text-[var(--c-muted)] flex items-center gap-2">
+                  <Archive className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>
+                    Group closed and archived. All member records are saved in the archive list.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSubView('former')}
+                  className="w-full min-h-[44px] rounded-xl surface-muted text-xs font-semibold hover:bg-[var(--c-surface-2)]"
+                >
+                  View saved member archive
+                </button>
+              </div>
+            ) : circle.status === 'COMPLETED' &&
+              circle.lifecycle?.completion?.eligibleForEndPrompt ? (
+              <div className="space-y-2.5">
+                <div className="rounded-xl surface-muted px-4 py-3 text-xs text-[var(--c-text)] leading-relaxed">
+                  All cycles finished, every member collected their payout, and all financial commitments are settled. Open Group Chat to choose <strong>Join again</strong> or <strong>Exit group</strong>.
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSubView('chat')}
+                  className="btn-primary w-full min-h-[46px] rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2"
+                >
+                  <MessageSquare className="w-4 h-4" />
+                  Open group chat to decide
+                </button>
+              </div>
+            ) : !circle.isMember && circle.status === 'FILLING' ? (
               <button
                 type="button"
                 onClick={handleJoin}
@@ -895,11 +1154,14 @@ export const CircleDetailView: React.FC<{
               </button>
             ) : (
               <div className="rounded-xl surface-muted px-4 py-2.5 text-xs text-[var(--c-muted)]">
-                {progress?.iContributed
-                  ? 'You have paid for this cycle.'
-                  : circle.status === 'FILLING'
-                    ? 'Payments begin once all members join and positions are drawn.'
-                    : 'Waiting for payout order draw.'}
+                {circle.status === 'COMPLETED'
+                  ? circle.lifecycle?.completion?.blockers?.[0] ||
+                    'Waiting for all payouts and financial settlements to complete.'
+                  : progress?.iContributed
+                    ? 'You have paid for this cycle.'
+                    : circle.status === 'FILLING'
+                      ? 'Payments begin once all members join and positions are drawn.'
+                      : 'Waiting for payout order draw.'}
               </div>
             )}
 
@@ -1152,23 +1414,173 @@ export const CircleDetailView: React.FC<{
             )}
           </div>
 
-          {(circle.isMember || circle.isOwner) && (
-            <form onSubmit={handleSendMessage} className="flex gap-2">
-              <input
-                type="text"
-                value={msgText}
-                onChange={(e) => setMsgText(e.target.value)}
-                placeholder="Write a message"
-                className="flex-1 min-h-[46px] rounded-full surface-card px-4 text-sm outline-none focus:ring-2 focus:ring-[var(--c-accent)]"
-              />
-              <button
-                type="submit"
-                className="btn-primary w-11 h-11 rounded-full flex items-center justify-center shrink-0"
-                aria-label="Send message"
+          {circle.status === 'COMPLETED' &&
+            circle.lifecycle?.completion?.eligibleForEndPrompt && (
+              <div
+                data-testid="end-of-cycle-chat-prompt"
+                className="surface-card rounded-2xl p-4 sm:p-5 space-y-3.5 border border-emerald-500/35"
               >
-                <Send className="w-4 h-4" />
-              </button>
-            </form>
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 text-xs font-bold text-emerald-400">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    All cycles &amp; payouts settled
+                  </div>
+                  <p className="text-xs text-[var(--c-muted)] leading-relaxed">
+                    Every member has collected their funds and all financial commitments are settled. Each member chooses <strong>Join again</strong> or <strong>Exit group</strong>, and the admin accepts last to close and archive this group.
+                  </p>
+                </div>
+
+                <div className="divide-y divide-[var(--c-border)] border-t border-b border-[var(--c-border)]">
+                  {circle.lifecycle.memberChoices.map((mc) => (
+                    <div
+                      key={mc.userId}
+                      className="py-2 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <span className="font-semibold truncate">
+                        {mc.displayName} (@{mc.username})
+                      </span>
+                      <span
+                        className={`font-semibold shrink-0 ${
+                          mc.decision === 'JOIN_AGAIN'
+                            ? 'text-emerald-400'
+                            : mc.decision === 'EXITED'
+                              ? 'text-amber-400'
+                              : mc.decision === 'ADMIN_LAST'
+                                ? 'text-[var(--c-lilac)]'
+                                : 'text-[var(--c-muted)]'
+                        }`}
+                      >
+                        {mc.decision === 'JOIN_AGAIN'
+                          ? 'Join again'
+                          : mc.decision === 'EXITED'
+                            ? 'Exit group'
+                            : mc.decision === 'ADMIN_LAST'
+                              ? 'Admin · Accepts last'
+                              : 'Pending response'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+
+                {!circle.isOwner && circle.isMember && (
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        disabled={lifecycleBusy}
+                        onClick={() => handleEndDecision('JOIN_AGAIN')}
+                        className={`min-h-[44px] rounded-xl px-3 text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                          circle.lifecycle.myDecision === 'JOIN_AGAIN'
+                            ? 'btn-primary'
+                            : 'surface-muted hover:bg-[var(--c-surface-2)]'
+                        }`}
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        Join again
+                      </button>
+                      <button
+                        type="button"
+                        disabled={lifecycleBusy}
+                        onClick={() => handleEndDecision('EXITED')}
+                        className={`min-h-[44px] rounded-xl px-3 text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap border ${
+                          circle.lifecycle.myDecision === 'EXITED'
+                            ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                            : 'border-[var(--c-border)] surface-muted hover:bg-[var(--c-surface-2)]'
+                        }`}
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                        Exit group
+                      </button>
+                    </div>
+                    {circle.lifecycle.myDecision && (
+                      <p className="text-[11px] text-[var(--c-muted)]">
+                        Your choice ({circle.lifecycle.myDecision === 'JOIN_AGAIN' ? 'Join again' : 'Exit group'}) is saved. Waiting for the admin to accept last and close the group.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {circle.isOwner && (
+                  <div className="space-y-2.5">
+                    <div className="text-[11px] text-[var(--c-muted)] num">
+                      Member responses: {circle.lifecycle.decisions.respondedCount} of{' '}
+                      {circle.lifecycle.decisions.totalNonAdmin}
+                    </div>
+                    {!circle.lifecycle.decisions.canAdminCloseLast ? (
+                      <button
+                        type="button"
+                        disabled
+                        className="w-full min-h-[44px] rounded-xl surface-muted px-4 text-xs font-semibold text-[var(--c-muted)] opacity-60 cursor-not-allowed"
+                      >
+                        Waiting for all members to choose before admin accepts last
+                      </button>
+                    ) : (
+                      <div className="space-y-2">
+                        {circle.lifecycle.decisions.joinAgainUserIds.length > 0 && (
+                          <button
+                            type="button"
+                            disabled={lifecycleBusy}
+                            onClick={() => handleCloseAndArchive('JOIN_AGAIN_AND_CLOSE')}
+                            className="btn-primary w-full min-h-[44px] rounded-xl px-4 text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            Accept, Join Again &amp; Close Group
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={lifecycleBusy}
+                          onClick={() => handleCloseAndArchive('CLOSE_AND_ARCHIVE')}
+                          className={`w-full min-h-[44px] rounded-xl px-4 text-xs font-semibold inline-flex items-center justify-center gap-1.5 ${
+                            circle.lifecycle.decisions.joinAgainUserIds.length > 0
+                              ? 'surface-muted hover:bg-[var(--c-surface-2)]'
+                              : 'btn-primary'
+                          }`}
+                        >
+                          <Archive className="w-3.5 h-3.5" />
+                          Accept Last &amp; Close Group (Save Archive)
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+          {circle.status === 'COMPLETED' &&
+            circle.lifecycle &&
+            !circle.lifecycle.completion.eligibleForEndPrompt && (
+              <div className="surface-muted rounded-xl px-4 py-2.5 text-xs text-[var(--c-muted)]">
+                {circle.lifecycle.completion.blockers[0] ||
+                  'Waiting for all member payouts and financial settlements before Join again / Exit unlocks.'}
+              </div>
+            )}
+
+          {circle.status === 'CANCELLED' || circle.status === 'ARCHIVED' ? (
+            <div className="surface-muted rounded-xl px-4 py-3 text-xs text-[var(--c-muted)] text-center">
+              {circle.status === 'CANCELLED'
+                ? 'This group was cancelled before the draw. Chat is read-only.'
+                : 'This group is closed and archived. Member details are saved in the archive list.'}
+            </div>
+          ) : (
+            (circle.isMember || circle.isOwner) && (
+              <form onSubmit={handleSendMessage} className="flex gap-2">
+                <input
+                  type="text"
+                  value={msgText}
+                  onChange={(e) => setMsgText(e.target.value)}
+                  placeholder="Write a message"
+                  className="flex-1 min-h-[46px] rounded-full surface-card px-4 text-sm outline-none focus:ring-2 focus:ring-[var(--c-accent)]"
+                />
+                <button
+                  type="submit"
+                  className="btn-primary w-11 h-11 rounded-full flex items-center justify-center shrink-0"
+                  aria-label="Send message"
+                >
+                  <Send className="w-4 h-4" />
+                </button>
+              </form>
+            )
           )}
         </div>
       )}
@@ -1561,6 +1973,53 @@ export const CircleDetailView: React.FC<{
                   Share invite code
                 </button>
               </div>
+
+              {circle.lifecycle?.canCancel && (
+                <div className="surface-card rounded-2xl p-5 space-y-3 border border-amber-500/30">
+                  <div className="space-y-1">
+                    <h2 className="font-display text-base font-bold">
+                      Cancel group
+                    </h2>
+                    <p className="text-xs text-[var(--c-muted)] leading-relaxed">
+                      Only the admin can cancel this group before the payout draw is completed.
+                    </p>
+                  </div>
+                  {!cancelConfirmOpen ? (
+                    <button
+                      type="button"
+                      onClick={() => setCancelConfirmOpen(true)}
+                      className="w-full min-h-[44px] rounded-xl border border-amber-400/50 text-amber-300 text-xs font-semibold flex items-center justify-center gap-2 hover:bg-amber-500/15"
+                    >
+                      <Ban className="w-4 h-4" />
+                      Cancel group before draw
+                    </button>
+                  ) : (
+                    <div className="space-y-2.5 pt-1">
+                      <p className="text-xs text-amber-300">
+                        Cancel &ldquo;{circle.name}&rdquo;? Joined members will be notified and no draw can be run afterward.
+                      </p>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <button
+                          type="button"
+                          disabled={lifecycleBusy}
+                          onClick={handleCancelGroup}
+                          className="min-h-[44px] rounded-xl bg-amber-500 text-[#0a120d] text-xs font-bold"
+                        >
+                          {lifecycleBusy ? 'Cancelling...' : 'Confirm cancel'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={lifecycleBusy}
+                          onClick={() => setCancelConfirmOpen(false)}
+                          className="min-h-[44px] rounded-xl surface-muted text-xs font-semibold"
+                        >
+                          Keep group
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </>
           ) : (
             <>
@@ -1799,6 +2258,79 @@ export const CircleDetailView: React.FC<{
                 </div>
               </section>
 
+              {circle.lifecycle?.canCancel && !circle.drawnAt && (
+                <div className="surface-card rounded-2xl p-5 space-y-3 border border-amber-500/30">
+                  <div className="space-y-1">
+                    <h2 className="font-display text-base font-bold">
+                      Cancel group
+                    </h2>
+                    <p className="text-xs text-[var(--c-muted)] leading-relaxed">
+                      Because the payout draw has not been done yet, you can still cancel this group as admin.
+                    </p>
+                  </div>
+                  {!cancelConfirmOpen ? (
+                    <button
+                      type="button"
+                      onClick={() => setCancelConfirmOpen(true)}
+                      className="w-full min-h-[44px] rounded-xl border border-amber-400/50 text-amber-300 text-xs font-semibold flex items-center justify-center gap-2 hover:bg-amber-500/15"
+                    >
+                      <Ban className="w-4 h-4" />
+                      Cancel group before draw
+                    </button>
+                  ) : (
+                    <div className="space-y-2.5 pt-1">
+                      <p className="text-xs text-amber-300">
+                        Confirm cancelling &ldquo;{circle.name}&rdquo;? Joined members will be notified.
+                      </p>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <button
+                          type="button"
+                          disabled={lifecycleBusy}
+                          onClick={handleCancelGroup}
+                          className="min-h-[44px] rounded-xl bg-amber-500 text-[#0a120d] text-xs font-bold"
+                        >
+                          {lifecycleBusy ? 'Cancelling...' : 'Confirm cancel'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={lifecycleBusy}
+                          onClick={() => setCancelConfirmOpen(false)}
+                          className="min-h-[44px] rounded-xl surface-muted text-xs font-semibold"
+                        >
+                          Keep group
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {circle.drawnAt && circle.status === 'ACTIVE' && (
+                <div className="surface-muted rounded-2xl p-4 text-xs text-[var(--c-muted)]">
+                  Payout draw has been completed — this group can no longer be cancelled.
+                </div>
+              )}
+
+              {circle.status === 'COMPLETED' &&
+                circle.lifecycle?.completion?.eligibleForEndPrompt && (
+                  <div className="surface-card rounded-2xl p-5 space-y-3">
+                    <h2 className="font-display text-base font-bold">
+                      Close &amp; archive group
+                    </h2>
+                    <p className="text-xs text-[var(--c-muted)] leading-relaxed">
+                      Every member chooses Join again or Exit in the group chat first. The admin accepts last to close and save members&apos; info to the archive list.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setSubView('chat')}
+                      className="btn-primary w-full min-h-[44px] rounded-xl text-xs font-semibold flex items-center justify-center gap-2"
+                    >
+                      <MessageSquare className="w-4 h-4" />
+                      Open group chat decisions
+                    </button>
+                  </div>
+                )}
+
               <button
                 type="button"
                 onClick={() => setSubView('former')}
@@ -1806,7 +2338,7 @@ export const CircleDetailView: React.FC<{
               >
                 <span className="inline-flex items-center gap-2">
                   <ListOrdered className="w-4 h-4 text-[var(--c-lilac)]" />
-                  Former members
+                  Archived members ({former.length})
                 </span>
                 <ChevronRight className="w-4 h-4 text-[var(--c-muted)]" />
               </button>
@@ -1827,18 +2359,18 @@ export const CircleDetailView: React.FC<{
               <ArrowLeft className="w-4 h-4" />
             </button>
             <div>
-              <h1 className="font-display text-lg font-bold">Former members</h1>
-              <p className="text-xs text-[var(--c-muted)]">Users archive</p>
+              <h1 className="font-display text-lg font-bold">Archived members</h1>
+              <p className="text-xs text-[var(--c-muted)]">{circle.name}</p>
             </div>
           </div>
 
           <p className="text-xs text-[var(--c-muted)]">
-            {former.length} people from your finished Ajos
+            {former.length} archived member record{former.length === 1 ? '' : 's'}
           </p>
 
           {former.length === 0 ? (
             <div className="surface-card rounded-2xl p-5 text-xs text-[var(--c-muted)]">
-              No archived members yet.
+              No archived member records yet. Records are saved here when the admin closes a completed group.
             </div>
           ) : (
             <div className="surface-card rounded-2xl divide-y divide-[var(--c-border)]">
@@ -1847,18 +2379,36 @@ export const CircleDetailView: React.FC<{
                   key={f.id}
                   className="p-4 flex items-center justify-between gap-3"
                 >
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-full surface-muted flex items-center justify-center font-bold text-xs">
-                      {f.username.charAt(0).toUpperCase()}
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-full surface-muted flex items-center justify-center font-bold text-xs shrink-0">
+                      {(f.displayName || f.username || 'M').charAt(0).toUpperCase()}
                     </div>
-                    <div>
-                      <div className="text-sm font-bold">@{f.username}</div>
-                      <div className="text-xs text-[var(--c-muted)]">
-                        {shortDate(f.removedAt)}
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold truncate">
+                        {f.displayName || f.username} (@{f.username})
                       </div>
+                      <div className="text-xs text-[var(--c-muted)] num">
+                        {f.payoutPosition ? `Turn #${f.payoutPosition} · ` : ''}
+                        {f.decision === 'JOIN_AGAIN'
+                          ? 'Joined again'
+                          : f.decision === 'EXITED'
+                            ? 'Exited group'
+                            : f.decision === 'ADMIN_JOIN_AGAIN'
+                              ? 'Admin · Joined again'
+                              : f.decision === 'ADMIN_CLOSED'
+                                ? 'Admin · Closed last'
+                                : 'Archived'}{' '}
+                        · {shortDate(f.removedAt)}
+                      </div>
+                      {typeof f.totalContributed === 'number' && (
+                        <div className="text-[11px] text-[var(--c-muted)] num mt-0.5">
+                          Contributed {naira(f.totalContributed)} · Collected{' '}
+                          {naira(f.totalCollected || 0)}
+                        </div>
+                      )}
                     </div>
                   </div>
-                  <div className="text-right">
+                  <div className="text-right shrink-0">
                     <div className="num text-base font-extrabold">
                       {f.finalScore}
                     </div>
@@ -1872,9 +2422,7 @@ export const CircleDetailView: React.FC<{
           )}
 
           <div className="surface-card rounded-2xl p-4 text-xs text-[var(--c-muted)] leading-relaxed">
-            An Ajo is archived 7 days after its last payout, and you get a
-            warning 2 days before. We keep each member&apos;s username and the Ajo
-            Score they finished with, so you can invite trusted people again.
+            Once all cycles finish, payouts are collected, and financial commitments are settled, the admin accepts last to close the group and save each member&apos;s username, payout turn, totals, decision, and final Ajo Score here.
           </div>
         </div>
       )}

@@ -97,7 +97,9 @@ function txLabel(t: Transaction): string {
     return m.fromUsername ? `From @${m.fromUsername}` : 'Transfer received';
   }
   if (t.type === 'USDC_CONVERSION') {
-    return 'Converted USDC to Naira';
+    return m.rail === 'NGN_TO_USDC'
+      ? 'Converted Naira to USDC'
+      : 'Converted USDC to Naira';
   }
   if (t.type === 'DEPOSIT') {
     if (m.rail === 'CELO_USDC') return 'USDC received (Celo)';
@@ -254,10 +256,10 @@ export const App: React.FC = () => {
   };
 
   const handleAuthSuccess = async (loggedIn: User) => {
-    setUser(loggedIn);
     setTab('home');
     setHistory([]);
-    await refreshData(loggedIn);
+    await refreshData(loggedIn).catch(() => {});
+    setUser((prev) => prev || loggedIn);
   };
 
   const handleLogout = () => {
@@ -537,7 +539,7 @@ export const App: React.FC = () => {
                     </button>
                   </div>
 
-                  {myCircles.length === 0 ? (
+                  {myCircles.filter((c) => c.status !== 'CANCELLED' && c.status !== 'ARCHIVED').length === 0 ? (
                     <div className="surface-card rounded-2xl p-5 space-y-3">
                       <div>
                         <div className="text-sm font-bold">
@@ -558,7 +560,10 @@ export const App: React.FC = () => {
                     </div>
                   ) : (
                     <div className="space-y-3">
-                      {myCircles.slice(0, 4).map((c) => {
+                      {myCircles
+                        .filter((c) => c.status !== 'CANCELLED' && c.status !== 'ARCHIVED')
+                        .slice(0, 4)
+                        .map((c) => {
                         const paidCount = c.contributedCount ?? 0;
                         const total = c.memberCount || c.memberLimit;
                         const needsPay =
@@ -623,7 +628,9 @@ export const App: React.FC = () => {
                                   <div className="text-xs text-[var(--c-muted)] mt-0.5">
                                     {c.status === 'FILLING'
                                       ? `${total}/${c.memberLimit} joined · waiting to fill`
-                                      : 'Waiting for payout draw'}
+                                      : c.status === 'COMPLETED'
+                                        ? 'All cycles finished · open chat to join again or exit'
+                                        : 'Waiting for payout draw'}
                                   </div>
                                 )}
                               </div>
@@ -664,7 +671,8 @@ export const App: React.FC = () => {
                           t.type === 'DEPOSIT' ||
                           t.type === 'PAYOUT' ||
                           t.type === 'TRANSFER_IN' ||
-                          t.type === 'USDC_CONVERSION';
+                          (t.type === 'USDC_CONVERSION' &&
+                            t.metadata?.rail !== 'NGN_TO_USDC');
                         return (
                           <button
                             key={t.id}

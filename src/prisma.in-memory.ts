@@ -217,12 +217,23 @@ export function createInMemoryPrisma(): any {
         status: 'FILLING',
         startedAt: null,
         drawnAt: null,
+        cancelledAt: null,
+        archivedAt: null,
+        renewalPromptPostedAt: null,
+        renewedToId: null,
         ...base,
         ...data,
       };
     }
     if (model === 'communityMember') {
-      return { status: 'ACTIVE', joinedAt: new Date(), ...base, ...data };
+      return {
+        status: 'ACTIVE',
+        joinedAt: new Date(),
+        endDecision: null,
+        endDecidedAt: null,
+        ...base,
+        ...data,
+      };
     }
     if (model === 'otp') {
       return { verified: false, ...base, ...data };

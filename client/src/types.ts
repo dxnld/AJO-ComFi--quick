@@ -69,9 +69,12 @@ export interface CommunitySummary {
   visibility: 'PUBLIC' | 'PRIVATE';
   graceDays: number;
   currentCycle: number;
-  status: 'FILLING' | 'ACTIVE' | 'COMPLETED' | 'SUSPENDED';
+  status: 'FILLING' | 'ACTIVE' | 'COMPLETED' | 'SUSPENDED' | 'CANCELLED' | 'ARCHIVED';
   startedAt: string | null;
   drawnAt: string | null;
+  cancelledAt?: string | null;
+  archivedAt?: string | null;
+  renewedToId?: string | null;
   memberCount?: number;
   agentCount?: number;
   contributedCount?: number;
@@ -89,6 +92,8 @@ export interface CommunityMemberInfo {
   position: number | null;
   status: string;
   joinedAt: string;
+  endDecision?: 'JOIN_AGAIN' | 'EXITED' | null;
+  endDecidedAt?: string | null;
   username: string;
   displayName: string;
   ajoScore: number;
@@ -108,17 +113,80 @@ export interface CommunityAgentMemberInfo {
   isAgent: true;
 }
 
+export interface CommunityLifecycleSnapshot {
+  canCancel: boolean;
+  cancelReason?: string;
+  completion: {
+    totalMembers: number;
+    allCyclesFinished: boolean;
+    allContributionsPaid: boolean;
+    allMembersCollected: boolean;
+    allFinancialInvolvementDone: boolean;
+    eligibleForEndPrompt: boolean;
+    outstandingCoverDebt: number;
+    pendingTxCount: number;
+    uncollectedUserIds: string[];
+    uncollectedAgentIds: string[];
+    blockers: string[];
+  };
+  decisions: {
+    totalNonAdmin: number;
+    respondedCount: number;
+    pendingUserIds: string[];
+    joinAgainUserIds: string[];
+    exitedUserIds: string[];
+    canAdminCloseLast: boolean;
+  };
+  memberChoices: Array<{
+    userId: string;
+    username: string;
+    displayName: string;
+    isAdmin: boolean;
+    decision: 'PENDING' | 'JOIN_AGAIN' | 'EXITED' | 'ADMIN_LAST';
+    decidedAt: string | null;
+  }>;
+  myDecision: 'JOIN_AGAIN' | 'EXITED' | null;
+  promptPosted: boolean;
+  archivedAt: string | null;
+  cancelledAt: string | null;
+  renewedToId: string | null;
+}
+
 export interface CommunityDetail extends CommunitySummary {
   members: CommunityMemberInfo[];
   agentMembers?: CommunityAgentMemberInfo[];
+  lifecycle?: CommunityLifecycleSnapshot | null;
 }
 
 export interface FormerMemberItem {
   id: string;
   userId: string;
   username: string;
+  displayName?: string;
   finalScore: number;
+  payoutPosition?: number | null;
+  totalContributed?: number | null;
+  totalCollected?: number | null;
+  decision?: string | null;
+  reason?: string | null;
   removedAt: string;
+}
+
+export interface ArchivedCircleItem {
+  id: string;
+  name: string;
+  status: 'ARCHIVED' | 'CANCELLED' | string;
+  contributionAmount: number;
+  frequency: 'WEEKLY' | 'BIWEEKLY' | 'MONTHLY' | string;
+  memberLimit: number;
+  isOwner: boolean;
+  createdAt: string;
+  startedAt: string | null;
+  drawnAt: string | null;
+  cancelledAt: string | null;
+  archivedAt: string | null;
+  renewedToId: string | null;
+  members: FormerMemberItem[];
 }
 
 export interface CircleProgress {
@@ -264,6 +332,44 @@ export interface LendLoanItem {
   role: 'BORROWER' | 'LENDER';
 }
 
+export interface EvmDepositRouteInfo {
+  id: string;
+  cursorId: string;
+  chainId: number;
+  network: string;
+  shortNetwork: string;
+  symbol: 'USDC' | 'USDT' | 'cUSD';
+  assetCode: string;
+  tokenAddress: string;
+  decimals: number;
+  explorerUrl: string;
+  channels: string[];
+}
+
+export interface TreasurySummaryResponse {
+  rateNgnPerUsdc: number;
+  rateSource?: 'textile_fx' | 'fallback';
+  treasuryAddress?: string | null;
+  updatedAt?: string;
+  user: {
+    nairaAvailable: number;
+    nairaPending: number;
+    nairaEscrow: number;
+    nairaTotal: number;
+    usdcBalance: number;
+    nairaAsUsdc: number;
+    totalHeldUsdc: number;
+    totalHeldNaira: number;
+  };
+  treasury: {
+    accountingUnit: 'USDC';
+    totalTreasuryUsdc: number;
+    directUsdcHold: number;
+    nairaBackedUsdcHold: number;
+    totalNairaLiability: number;
+  };
+}
+
 export interface CeloStatus {
   enabled: boolean;
   chainId: number;
@@ -273,6 +379,9 @@ export interface CeloStatus {
   usdcAddress?: string;
   depositConfigured?: boolean;
   withdrawConfigured?: boolean;
+  treasuryAddress?: string | null;
+  onramperConfigured?: boolean;
+  routes?: EvmDepositRouteInfo[];
   minWithdraw: number;
   maxWithdraw: number;
 }
@@ -297,6 +406,21 @@ export interface UsdcQuoteResult {
   feeNgn: number;
   grossNgn: number;
   netNgn: number;
+  source: 'textile_fx' | 'fallback';
+  chainId: number;
+  network: string;
+  quotedAt: string;
+}
+
+export interface NgnToUsdcQuoteResult {
+  amountNgn: number;
+  rateNgnPerUsdc: number;
+  feeBps: number;
+  feeNgn: number;
+  netNgn: number;
+  grossUsdc: number;
+  feeUsdc: number;
+  netUsdc: number;
   source: 'textile_fx' | 'fallback';
   chainId: number;
   network: string;

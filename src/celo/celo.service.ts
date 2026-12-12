@@ -11,7 +11,13 @@ import { ethers } from 'ethers';
 import { PrismaService } from '../prisma.service';
 import { assertWithin, assertBalanceCap } from '../kyc/limits';
 import { TextileService } from './textile.service';
-import { batchItems, computeScanChunks } from './deposit-scanner';
+import {
+  EvmDepositRoute,
+  batchItems,
+  computeScanChunks,
+  computeTreasurySummary,
+  getEvmDepositRoutes,
+} from './deposit-scanner';
 
 const ERC20_ABI = [
   'function decimals() view returns (uint8)',
@@ -78,6 +84,33 @@ export class CeloService implements OnModuleInit, OnModuleDestroy {
     return process.env.CELO_ENABLED !== 'false';
   }
 
+  private makeProvider(rpcUrl: string, chainId: number): ethers.JsonRpcProvider {
+    const req = new ethers.FetchRequest(rpcUrl);
+    req.timeout = 6000;
+    const network = ethers.Network.from(chainId);
+    return new ethers.JsonRpcProvider(req, network, { staticNetwork: network });
+  }
+
+  private getTreasuryPublicAddress(): string | null {
+    const explicit = (process.env.CELO_TREASURY_ADDRESS || '').trim();
+    if (explicit && ethers.isAddress(explicit)) return explicit;
+    const key = (process.env.CELO_TREASURY_PRIVATE_KEY || '').trim();
+    if (!key) return null;
+    try {
+      return new ethers.Wallet(key).address;
+    } catch {
+      return null;
+    }
+  }
+
+  private getActiveStablecoinRoutes(cfg: ReturnType<CeloService['config']>): EvmDepositRoute[] {
+    return getEvmDepositRoutes({
+      mainnet: cfg.chainId === CELO_MAINNET_CHAIN_ID,
+      celoRpcUrl: cfg.rpcUrl,
+      celoUsdcAddress: cfg.usdcAddress,
+    });
+  }
+
   private config() {
     const chainId = Number(process.env.CELO_CHAIN_ID || CELO_MAINNET_CHAIN_ID);
     const mainnet = chainId === CELO_MAINNET_CHAIN_ID;
@@ -96,15 +129,26 @@ export class CeloService implements OnModuleInit, OnModuleDestroy {
         process.env.CELO_USDC_ADDRESS || (mainnet ? CELO_MAINNET_USDC : ''),
       depositConfigured: Boolean(process.env.CELO_MASTER_MNEMONIC),
       withdrawConfigured: Boolean((process.env.CELO_TREASURY_PRIVATE_KEY || '').trim()),
+      treasuryAddress: this.getTreasuryPublicAddress(),
       attributionConfigured: Boolean(resolveCeloBuilderTag()),
+      onramperConfigured: Boolean(
+        (process.env.ONRAMPER_API_KEY || process.env.VITE_ONRAMPER_API_KEY || '').trim(),
+      ),
       minWithdraw: 500,
       maxWithdraw: 50000,
     };
   }
 
   status() {
-    const { rpcUrl: _rpc, ...publicStatus } = this.config();
-    return publicStatus;
+    const cfg = this.config();
+    const { rpcUrl: _rpc, ...publicStatus } = cfg;
+    const routes = this.getActiveStablecoinRoutes(cfg).map(
+      ({ rpcUrl: _routeRpc, maxRange: _mr, confirmLag: _cl, initialLookback: _il, refPrefix: _rp, txRail: _tr, ...pub }) => pub,
+    );
+    return {
+      ...publicStatus,
+      routes,
+    };
   }
 
   onModuleInit() {
@@ -359,6 +403,85 @@ export class CeloService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
+  async convertNgnToUsdc(userId: string, amountNgn: number) {
+    if (!this.isEnabled()) {
+      throw new ForbiddenException('Celo digital asset rail is currently disabled');
+    }
+    if (!Number.isFinite(amountNgn) || amountNgn < 100 || amountNgn > 10000000) {
+      throw new BadRequestException(
+        'Conversion amount must be between ₦100 and ₦10,000,000',
+      );
+    }
+
+    const quote = await this.textile.quoteNgnToUsdc(amountNgn);
+    if (!(quote.netUsdc > 0)) {
+      throw new BadRequestException('Conversion amount is too small');
+    }
+
+    const reference = `CNV-${randomUUID()}`;
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const debited = await tx.wallet.updateMany({
+        where: { userId, available: { gte: quote.amountNgn } },
+        data: { available: { decrement: quote.amountNgn } },
+      });
+      if (debited.count !== 1) {
+        throw new BadRequestException('Insufficient Naira balance');
+      }
+
+      const wallet = await tx.wallet.update({
+        where: { userId },
+        data: { usdcBalance: { increment: quote.netUsdc } },
+      });
+
+      await tx.transaction.create({
+        data: {
+          userId,
+          type: 'USDC_CONVERSION',
+          amount: quote.amountNgn,
+          status: 'COMPLETED',
+          reference,
+          metadata: {
+            rail: 'NGN_TO_USDC',
+            asset: 'USDC',
+            amountNgn: quote.amountNgn,
+            amountUsdc: quote.netUsdc,
+            rateNgnPerUsdc: quote.rateNgnPerUsdc,
+            feeBps: quote.feeBps,
+            feeNgn: quote.feeNgn,
+            feeUsdc: quote.feeUsdc,
+            netNgn: quote.netNgn,
+            netUsdc: quote.netUsdc,
+            source: quote.source,
+          },
+        },
+      });
+
+      return wallet;
+    });
+
+    try {
+      await this.prisma.notification.create({
+        data: {
+          userId,
+          title: 'Naira converted to USDC',
+          body: `Converted ₦${quote.amountNgn.toLocaleString('en-NG')} to ${quote.netUsdc} USDC.`,
+        },
+      });
+    } catch {
+      // non-fatal
+    }
+
+    return {
+      reference,
+      status: 'COMPLETED',
+      ...quote,
+      available: Number(updated.available),
+      usdcBalance: Number((updated as any).usdcBalance || 0),
+      currency: 'USDC',
+    };
+  }
+
   private async scanTokenDeposits(
     provider: ethers.JsonRpcProvider,
     byAddr: Map<string, any>,
@@ -510,6 +633,129 @@ export class CeloService implements OnModuleInit, OnModuleDestroy {
     return creditedCount;
   }
 
+  private async scanStablecoinRoute(
+    route: EvmDepositRoute,
+    byAddr: Map<string, any>,
+  ): Promise<{ creditedCount: number; confirmedBlock?: number }> {
+    if (!route.tokenAddress || !ethers.isAddress(route.tokenAddress) || byAddr.size === 0) {
+      return { creditedCount: 0 };
+    }
+
+    const provider = this.makeProvider(route.rpcUrl, route.chainId);
+    const latest = await provider.getBlockNumber();
+    const confirmedBlock = latest - route.confirmLag;
+    if (confirmedBlock <= 0) {
+      return { creditedCount: 0 };
+    }
+
+    const cursor = await this.prisma.celoCursor.findUnique({
+      where: { id: route.cursorId },
+    });
+    const chunks = computeScanChunks(
+      cursor?.lastBlock ?? null,
+      confirmedBlock,
+      route.maxRange,
+      25,
+      route.initialLookback,
+    );
+    if (chunks.length === 0) {
+      return { creditedCount: 0, confirmedBlock };
+    }
+
+    const token = new ethers.Contract(route.tokenAddress, ERC20_ABI, provider);
+    const addrBatches = batchItems(
+      Array.from(byAddr.values()).map((a) => a.address),
+      50,
+    );
+
+    let creditedCount = 0;
+
+    for (const chunk of chunks) {
+      for (const batch of addrBatches) {
+        const filter = token.filters.Transfer(null, batch);
+        const logs = await token.queryFilter(filter, chunk.fromBlock, chunk.toBlock);
+
+        for (const log of logs) {
+          const parsed = token.interface.parseLog(log);
+          if (!parsed) continue;
+          const to = String(parsed.args[1]).toLowerCase();
+          const owner = byAddr.get(to);
+          if (!owner) continue;
+
+          const amountAsset = Number(ethers.formatUnits(parsed.args[2], route.decimals));
+          if (!(amountAsset > 0)) continue;
+
+          const txHash = log.transactionHash;
+          const logIndex = log.index;
+          const existing = await this.prisma.celoTransfer.findUnique({
+            where: { txHash_logIndex: { txHash, logIndex } },
+          });
+          if (existing) continue;
+
+          const creditAmount = Number(amountAsset.toFixed(6));
+          if (!(creditAmount > 0)) continue;
+
+          await this.prisma.$transaction([
+            this.prisma.celoTransfer.create({
+              data: {
+                userId: owner.userId,
+                direction: 'DEPOSIT',
+                txHash,
+                logIndex,
+                toAddress: owner.address,
+                asset: route.assetCode,
+                amountAsset: creditAmount,
+                amountNgn: 0,
+                status: 'COMPLETED',
+              },
+            }),
+            this.prisma.wallet.update({
+              where: { userId: owner.userId },
+              data: { usdcBalance: { increment: creditAmount } },
+            }),
+            this.prisma.transaction.create({
+              data: {
+                userId: owner.userId,
+                type: 'DEPOSIT',
+                amount: creditAmount,
+                status: 'COMPLETED',
+                reference: `${route.refPrefix}-${txHash.slice(0, 12)}-${logIndex}`,
+                metadata: {
+                  rail: route.txRail,
+                  network: route.network,
+                  shortNetwork: route.shortNetwork,
+                  asset: route.symbol,
+                  assetCode: route.assetCode,
+                  amountUsdc: creditAmount,
+                  explorerUrl: route.explorerUrl,
+                  txHash,
+                  logIndex,
+                  chainId: route.chainId,
+                },
+              },
+            }),
+            this.prisma.notification.create({
+              data: {
+                userId: owner.userId,
+                title: `${route.symbol} received on ${route.shortNetwork}`,
+                body: `${creditAmount.toLocaleString('en-US', { maximumFractionDigits: 6 })} ${route.symbol} on ${route.network} has been credited to your USDC treasury balance.`,
+              },
+            }),
+          ]);
+          creditedCount += 1;
+        }
+      }
+
+      await this.prisma.celoCursor.upsert({
+        where: { id: route.cursorId },
+        create: { id: route.cursorId, lastBlock: chunk.toBlock },
+        update: { lastBlock: chunk.toBlock },
+      });
+    }
+
+    return { creditedCount, confirmedBlock };
+  }
+
   async scanDeposits(): Promise<{
     scanned: boolean;
     creditedCount: number;
@@ -531,36 +777,44 @@ export class CeloService implements OnModuleInit, OnModuleDestroy {
       }
 
       const byAddr = new Map(addresses.map((a) => [a.address.toLowerCase(), a]));
-      const provider = new ethers.JsonRpcProvider(cfg.rpcUrl);
-      const latest = await provider.getBlockNumber();
-      const confirmedBlock = latest - 5;
-      if (confirmedBlock <= 0) {
-        return { scanned: false, creditedCount: 0 };
+      const celoProvider = this.makeProvider(cfg.rpcUrl, cfg.chainId);
+      const celoLatest = await celoProvider.getBlockNumber().catch(() => 0);
+      const confirmedBlock = celoLatest > 5 ? celoLatest - 5 : 0;
+
+      const cngnPromise =
+        confirmedBlock > 0 && cfg.cngnAddress
+          ? this.scanTokenDeposits(
+              celoProvider,
+              byAddr,
+              confirmedBlock,
+              cfg.chainId,
+              'CNGN',
+              cfg.cngnAddress,
+              'cngn',
+            ).catch(() => 0)
+          : Promise.resolve(0);
+
+      const routes = this.getActiveStablecoinRoutes(cfg);
+      const routeResults = await Promise.allSettled([
+        cngnPromise,
+        ...routes.map((route) => this.scanStablecoinRoute(route, byAddr)),
+      ]);
+
+      for (const res of routeResults) {
+        if (res.status === 'fulfilled') {
+          if (typeof res.value === 'number') {
+            creditedCount += res.value;
+          } else {
+            creditedCount += res.value.creditedCount;
+          }
+        }
       }
 
-      creditedCount += await this.scanTokenDeposits(
-        provider,
-        byAddr,
-        confirmedBlock,
-        cfg.chainId,
-        'CNGN',
-        cfg.cngnAddress,
-        'cngn',
-      ).catch(() => 0);
-
-      if (cfg.usdcAddress) {
-        creditedCount += await this.scanTokenDeposits(
-          provider,
-          byAddr,
-          confirmedBlock,
-          cfg.chainId,
-          'USDC',
-          cfg.usdcAddress,
-          'usdc',
-        ).catch(() => 0);
-      }
-
-      return { scanned: true, creditedCount, confirmedBlock };
+      return {
+        scanned: true,
+        creditedCount,
+        ...(confirmedBlock > 0 ? { confirmedBlock } : {}),
+      };
     } finally {
       this.scanning = false;
     }
@@ -577,6 +831,56 @@ export class CeloService implements OnModuleInit, OnModuleDestroy {
       available: Number(wallet?.available ?? 0),
       usdcBalance: Number((wallet as any)?.usdcBalance ?? 0),
       transfers,
+    };
+  }
+
+  async getTreasurySummary(userId: string) {
+    const cfg = this.config();
+    const excludeDemo = process.env.DEMO_LOGIN_ENABLED !== 'true';
+    const [userWallet, agg, rate] = await Promise.all([
+      this.prisma.wallet.findUnique({ where: { userId } }),
+      this.prisma.wallet.aggregate({
+        where: excludeDemo
+          ? {
+              user: {
+                AND: [
+                  { username: { not: 'judgedemo' } },
+                  { email: { not: 'judge.demo@ajocomfi.app' } },
+                ],
+              },
+            }
+          : undefined,
+        _sum: {
+          available: true,
+          pending: true,
+          escrow: true,
+          usdcBalance: true,
+        },
+      }),
+      this.textile.getLiveRate(),
+    ]);
+
+    const summary = computeTreasurySummary({
+      userWallet: {
+        available: Number(userWallet?.available ?? 0),
+        pending: Number(userWallet?.pending ?? 0),
+        escrow: Number((userWallet as any)?.escrow ?? 0),
+        usdcBalance: Number((userWallet as any)?.usdcBalance ?? 0),
+      },
+      platformTotals: {
+        available: Number(agg?._sum?.available ?? 0),
+        pending: Number(agg?._sum?.pending ?? 0),
+        escrow: Number((agg as any)?._sum?.escrow ?? 0),
+        usdcBalance: Number((agg as any)?._sum?.usdcBalance ?? 0),
+      },
+      rateNgnPerUsdc: rate.ngnPerUsdt,
+    });
+
+    return {
+      ...summary,
+      treasuryAddress: cfg.treasuryAddress,
+      rateSource: rate.source,
+      updatedAt: rate.updatedAt,
     };
   }
 }

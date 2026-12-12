@@ -24,6 +24,7 @@ import { CommunityController } from './communities/community.controller';
 import { CommunityCreateController } from './communities/community-create.controller';
 import { CommunityDrawController } from './communities/community-draw.controller';
 import { CommunityService } from './communities/community.service';
+import { CommunityLifecycleService } from './communities/community-lifecycle.service';
 
 import { MessageController } from './communities/message.controller';
 import { MessageService } from './communities/message.service';
@@ -99,6 +100,7 @@ const RUNTIME_JWT_SECRET = process.env.JWT_SECRET || randomBytes(32).toString('h
     PaystackService,
     WalletService,
     CommunityService,
+    CommunityLifecycleService,
     MessageService,
     ContributionService,
     ScoreService,
