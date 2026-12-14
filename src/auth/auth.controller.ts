@@ -41,11 +41,37 @@ class LoginDto {
 
 class ChangePinDto {
   @IsString()
-  @Matches(/^\d{6}$/)
+  @Matches(/^\d{6}$/, { message: 'Login PIN must be 6 digits' })
   currentPin!: string;
 
   @IsString()
-  @Matches(/^\d{6}$/)
+  @Matches(/^\d{6}$/, { message: 'Login PIN must be 6 digits' })
+  newPin!: string;
+}
+
+class SetTransactionPinDto {
+  @IsString()
+  @Matches(/^\d{4}$/, { message: 'Transaction PIN must be 4 digits' })
+  pin!: string;
+}
+
+class ChangeTransactionPinDto {
+  @IsString()
+  @Matches(/^\d{4}$/, { message: 'Transaction PIN must be 4 digits' })
+  currentPin!: string;
+
+  @IsString()
+  @Matches(/^\d{4}$/, { message: 'Transaction PIN must be 4 digits' })
+  newPin!: string;
+}
+
+class ResetTransactionPinDto {
+  @IsString()
+  @Matches(/^\d{6}$/, { message: 'Login PIN must be 6 digits' })
+  loginPin!: string;
+
+  @IsString()
+  @Matches(/^\d{4}$/, { message: 'Transaction PIN must be 4 digits' })
   newPin!: string;
 }
 
@@ -117,6 +143,24 @@ export class AuthController {
   @Post('change-pin')
   changePin(@Body() d: ChangePinDto, @Req() req: any) {
     return this.auth.changePin(req.user.sub, d.currentPin, d.newPin);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('set-transaction-pin')
+  setTransactionPin(@Body() d: SetTransactionPinDto, @Req() req: any) {
+    return this.auth.setTransactionPin(req.user.sub, d.pin);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('change-transaction-pin')
+  changeTransactionPin(@Body() d: ChangeTransactionPinDto, @Req() req: any) {
+    return this.auth.changeTransactionPin(req.user.sub, d.currentPin, d.newPin);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('reset-transaction-pin')
+  resetTransactionPin(@Body() d: ResetTransactionPinDto, @Req() req: any) {
+    return this.auth.resetTransactionPin(req.user.sub, d.loginPin, d.newPin);
   }
 
   @Post('reset-pin')

@@ -85,9 +85,12 @@ model User {
   username       String     @unique
   displayName    String
   email          String?    @unique
-  pinHash        String
-  pinFails       Int        @default(0)
-  pinLockedUntil DateTime?
+  pinHash            String
+  pinFails           Int        @default(0)
+  pinLockedUntil     DateTime?
+  transactionPinHash String?
+  txPinFails         Int        @default(0)
+  txPinLockedUntil   DateTime?
   ajoScore       Int        @default(500)
   kycTier        KycTier    @default(TIER0)
   bvnLast4       String?

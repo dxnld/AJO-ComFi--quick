@@ -188,6 +188,9 @@ export function createInMemoryPrisma(): any {
         status: 'ACTIVE',
         pinFails: 0,
         pinLockedUntil: null,
+        transactionPinHash: null,
+        txPinFails: 0,
+        txPinLockedUntil: null,
         ...base,
         ...data,
       };

@@ -18,6 +18,10 @@ import {
   computeTreasurySummary,
   getEvmDepositRoutes,
 } from './deposit-scanner';
+import {
+  evaluateCeloTreasuryReadiness,
+  hasValidTreasuryKey,
+} from './celo-withdraw-guards';
 
 const ERC20_ABI = [
   'function decimals() view returns (uint8)',
@@ -128,7 +132,7 @@ export class CeloService implements OnModuleInit, OnModuleDestroy {
       usdcAddress:
         process.env.CELO_USDC_ADDRESS || (mainnet ? CELO_MAINNET_USDC : ''),
       depositConfigured: Boolean(process.env.CELO_MASTER_MNEMONIC),
-      withdrawConfigured: Boolean((process.env.CELO_TREASURY_PRIVATE_KEY || '').trim()),
+      withdrawConfigured: hasValidTreasuryKey(process.env.CELO_TREASURY_PRIVATE_KEY),
       treasuryAddress: this.getTreasuryPublicAddress(),
       attributionConfigured: Boolean(resolveCeloBuilderTag()),
       onramperConfigured: Boolean(
@@ -231,17 +235,16 @@ export class CeloService implements OnModuleInit, OnModuleDestroy {
       throw new ForbiddenException('Celo cNGN rail is currently disabled');
     }
     const cfg = this.config();
-    if (!ethers.isAddress(toAddress)) {
-      throw new BadRequestException('Invalid Celo (0x) wallet address');
-    }
-    if (amount < cfg.minWithdraw || amount > cfg.maxWithdraw) {
-      throw new BadRequestException(
-        `Celo withdrawal must be between ₦${cfg.minWithdraw.toLocaleString('en-NG')} and ₦${cfg.maxWithdraw.toLocaleString('en-NG')}`,
-      );
-    }
     const treasuryKey = (process.env.CELO_TREASURY_PRIVATE_KEY || '').trim();
-    if (!treasuryKey) {
-      throw new BadRequestException('Celo treasury signer is not configured on the server');
+    const readiness = evaluateCeloTreasuryReadiness({
+      treasuryKey,
+      toAddress,
+      amount,
+      minWithdraw: cfg.minWithdraw,
+      maxWithdraw: cfg.maxWithdraw,
+    });
+    if (!readiness.ok) {
+      throw new BadRequestException(readiness.message);
     }
 
     await assertWithin(this.prisma, userId, 'WITHDRAWAL', amount);

@@ -92,7 +92,7 @@ export const PinScreen: React.FC<{
   const [pinError, setPinError] = useState<string | null>(null);
 
   const submitPin = async (code: string) => {
-    if (busy || code.length !== 6) return;
+    if (busy || code.length !== 4) return;
     setBusy(true);
     setPinError(null);
     try {
@@ -100,7 +100,7 @@ export const PinScreen: React.FC<{
       setPin('');
       onReceipt(receipt);
     } catch (e: any) {
-      setPinError(e.message || 'That PIN is not right.');
+      setPinError(e.message || 'That transaction PIN is not right.');
       onNotify(e.message, true);
       setPin('');
     } finally {
@@ -109,11 +109,11 @@ export const PinScreen: React.FC<{
   };
 
   const pushDigit = (digit: string) => {
-    if (busy || pin.length >= 6) return;
+    if (busy || pin.length >= 4) return;
     setPinError(null);
     const next = pin + digit;
     setPin(next);
-    if (next.length === 6) {
+    if (next.length === 4) {
       void submitPin(next);
     }
   };
@@ -151,7 +151,7 @@ export const PinScreen: React.FC<{
         >
           <ArrowLeft className="w-4 h-4" />
         </button>
-        <h1 className="font-display text-lg font-bold">Confirm with your PIN</h1>
+        <h1 className="font-display text-lg font-bold">Confirm transaction PIN</h1>
       </div>
 
       <div className="surface-card rounded-2xl p-5 text-center space-y-1">
@@ -174,11 +174,11 @@ export const PinScreen: React.FC<{
             pinError ? 'text-red-400' : 'text-[var(--c-muted)]'
           }`}
         >
-          {pinError || 'Enter your 6-digit PIN'}
+          {pinError || 'Enter your 4-digit transaction PIN'}
         </p>
 
-        <div className="flex items-center justify-center gap-3.5 py-1">
-          {Array.from({ length: 6 }).map((_, idx) => {
+        <div className="flex items-center justify-center gap-4 py-1">
+          {Array.from({ length: 4 }).map((_, idx) => {
             const filled = idx < pin.length;
             return (
               <span
@@ -239,7 +239,7 @@ export const PinScreen: React.FC<{
           onClick={onForgotPin}
           className="text-xs font-semibold text-[var(--c-lilac)] hover:underline"
         >
-          Forgot PIN?
+          Forgot transaction PIN?
         </button>
       </div>
     </div>

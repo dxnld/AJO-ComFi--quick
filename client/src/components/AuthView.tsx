@@ -318,14 +318,14 @@ export const AuthView: React.FC<Props> = ({
             <div>
               <div className="flex items-center justify-between mb-1.5">
                 <label className="text-xs font-medium text-[var(--c-muted)]">
-                  PIN
+                  Login PIN (6 digits)
                 </label>
                 <button
                   type="button"
                   onClick={() => resetAuth('reset')}
                   className="text-xs font-semibold text-[var(--c-lilac)] hover:underline"
                 >
-                  Forgot PIN?
+                  Forgot login PIN?
                 </button>
               </div>
               <div className="relative">
@@ -367,7 +367,7 @@ export const AuthView: React.FC<Props> = ({
                     Reviewer / Judge quick access
                   </span>
                   <span className="text-[11px] text-[var(--c-muted)] num">
-                    PIN: 246810
+                    Login: 246810 · Tx: 1357
                   </span>
                 </div>
                 <button
@@ -382,7 +382,7 @@ export const AuthView: React.FC<Props> = ({
                       }>('/auth/demo-login', { method: 'POST' });
                       setAuthToken(res.accessToken);
                       onSuccess(res.user);
-                      onNotify('Signed in to Judge Demo (PIN: 246810)');
+                      onNotify('Signed in to Judge Demo (Login: 246810 · Tx PIN: 1357)');
                     } catch (err: any) {
                       onNotify(err.message || 'Demo login unavailable', true);
                     } finally {
@@ -580,7 +580,7 @@ export const AuthView: React.FC<Props> = ({
 
             <div>
               <label className="block text-xs font-medium text-[var(--c-muted)] mb-1.5">
-                6-digit PIN
+                6-digit login PIN
               </label>
               <div className="relative">
                 <input
@@ -719,7 +719,7 @@ export const AuthView: React.FC<Props> = ({
 
             <div>
               <label className="block text-xs font-medium text-[var(--c-muted)] mb-1.5">
-                New 6-digit PIN
+                New 6-digit login PIN
               </label>
               <div className="relative">
                 <input

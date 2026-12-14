@@ -60,6 +60,7 @@ import {
 import {
   AjoScoreView,
   ChangePinView,
+  ChangeTransactionPinView,
   ProfileView,
   SettingsView,
   UpgradeTierView,
@@ -71,6 +72,7 @@ import {
   ReceiptScreen,
   ReviewScreen,
 } from './components/FlowScreens';
+import { SetTransactionPinScreen } from './components/SetTransactionPinScreen';
 import { SegmentedRing } from './components/AjoLogo';
 import { OfflineIndicator, PWAInstallButton } from './components/PWABanners';
 import { AgentsSection } from './components/AgentsSection';
@@ -145,6 +147,9 @@ export const App: React.FC = () => {
   const [reviewFor, setReviewFor] = useState<ReviewData | null>(null);
   const [pinFor, setPinFor] = useState<PinFlow | null>(null);
   const [receipt, setReceipt] = useState<ReceiptData | null>(null);
+  const [showSetTxPin, setShowSetTxPin] = useState(false);
+  const [pendingReviewAfterTxPin, setPendingReviewAfterTxPin] =
+    useState<ReviewData | null>(null);
   const [pendingPaystackRef, setPendingPaystackRef] = useState<string | null>(() => {
     const params = new URLSearchParams(window.location.search);
     return params.get('paystack_ref') || params.get('reference');
@@ -206,9 +211,9 @@ export const App: React.FC = () => {
     });
   };
 
-  const refreshData = async (currentUser?: User) => {
+  const refreshData = async (currentUser?: User): Promise<User | null> => {
     const active = currentUser || user;
-    if (!active) return;
+    if (!active) return null;
 
     const [
       meRes,
@@ -240,9 +245,11 @@ export const App: React.FC = () => {
       apiCall<CeloStatus>('/celo/status').catch(() => null),
     ]);
 
-    if (meRes && typeof meRes === 'object' && 'id' in meRes && meRes.id) {
-      setUser(meRes);
-    }
+    const resolved =
+      meRes && typeof meRes === 'object' && 'id' in meRes && meRes.id
+        ? meRes
+        : active;
+    setUser(resolved);
     setWallet(balRes);
     setTransactions(txRes);
     setMyCircles(mineRes);
@@ -253,23 +260,45 @@ export const App: React.FC = () => {
     setUnreadCount(notifRes.unread);
     setScoreEvents(scoreRes.events);
     setCeloStatus(celoRes);
+    return resolved;
   };
 
   const handleAuthSuccess = async (loggedIn: User) => {
     setTab('home');
     setHistory([]);
-    await refreshData(loggedIn).catch(() => {});
-    setUser((prev) => prev || loggedIn);
+    setPendingReviewAfterTxPin(null);
+    const resolved =
+      (await refreshData(loggedIn).catch(() => loggedIn)) || loggedIn;
+    setUser((prev) => prev || resolved);
+    if (!resolved.hasTransactionPin) {
+      setShowSetTxPin(true);
+    } else {
+      setShowSetTxPin(false);
+    }
   };
 
   const handleLogout = () => {
     setAuthToken(null);
     setUser(null);
+    setShowSetTxPin(false);
+    setPendingReviewAfterTxPin(null);
+    setReviewFor(null);
+    setPinFor(null);
+    setReceipt(null);
     setTab('home');
     setHistory([]);
   };
 
   const reviewThenPin = (data: ReviewData) => {
+    if (!user?.hasTransactionPin) {
+      setPendingReviewAfterTxPin(data);
+      setShowSetTxPin(true);
+      notify(
+        'Set your 4-digit transaction PIN before any transaction can pass.',
+        true,
+      );
+      return;
+    }
     setReviewFor(data);
     navigate('review');
   };
@@ -363,6 +392,25 @@ export const App: React.FC = () => {
 
       <LegalModal kind={legal} onClose={() => setLegal(null)} />
       <OfflineIndicator />
+
+      {user && showSetTxPin && !user.hasTransactionPin && (
+        <SetTransactionPinScreen
+          isModal
+          onSuccess={(updatedUser) => {
+            setUser(updatedUser);
+            setShowSetTxPin(false);
+            if (pendingReviewAfterTxPin) {
+              const next = pendingReviewAfterTxPin;
+              setPendingReviewAfterTxPin(null);
+              setReviewFor(next);
+              navigate('review');
+            }
+          }}
+          onDismiss={() => setShowSetTxPin(false)}
+          onLogout={handleLogout}
+          onNotify={notify}
+        />
+      )}
 
       {!user ? (
         <AuthView
@@ -935,6 +983,26 @@ export const App: React.FC = () => {
               <ChangePinView onBack={goBack} onNotify={notify} />
             )}
 
+            {tab === 'set-tx-pin' && (
+              <SetTransactionPinScreen
+                onSuccess={(updatedUser) => {
+                  setUser(updatedUser);
+                  setShowSetTxPin(false);
+                  goBack();
+                }}
+                onDismiss={goBack}
+                onNotify={notify}
+              />
+            )}
+
+            {tab === 'change-tx-pin' && (
+              <ChangeTransactionPinView
+                onBack={goBack}
+                onUpdated={(updatedUser) => setUser(updatedUser)}
+                onNotify={notify}
+              />
+            )}
+
             {tab === 'settings' && (
               <SettingsView
                 dark={dark}
@@ -968,6 +1036,15 @@ export const App: React.FC = () => {
                 data={reviewFor}
                 onBack={goBack}
                 onProceedToPin={(flow) => {
+                  if (!user.hasTransactionPin) {
+                    setPendingReviewAfterTxPin(reviewFor);
+                    setShowSetTxPin(true);
+                    notify(
+                      'Set your 4-digit transaction PIN before any transaction can pass.',
+                      true,
+                    );
+                    return;
+                  }
                   setPinFor(flow);
                   setTab('pin');
                 }}
@@ -979,8 +1056,12 @@ export const App: React.FC = () => {
                 flow={pinFor}
                 onBack={goBack}
                 onForgotPin={() => {
-                  handleLogout();
-                  notify('Use Forgot PIN on the login screen to reset your PIN');
+                  setPinFor(null);
+                  setReviewFor(null);
+                  navigate('change-tx-pin');
+                  notify(
+                    'Reset your 4-digit transaction PIN using your 6-digit login PIN.',
+                  );
                 }}
                 onReceipt={(r) => {
                   setReceipt(r);

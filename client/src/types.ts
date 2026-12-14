@@ -20,6 +20,8 @@ export type TabName =
   | 'verification'
   | 'upgrade'
   | 'change-pin'
+  | 'set-tx-pin'
+  | 'change-tx-pin'
   | 'settings'
   | 'notifications'
   | 'agents'
@@ -36,6 +38,7 @@ export interface User {
   ajoScore: number;
   kycTier: string;
   status: string;
+  hasTransactionPin?: boolean;
   createdAt: string;
 }
 

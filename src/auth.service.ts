@@ -10,10 +10,12 @@ import {
 import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from './prisma.service';
 import * as bcrypt from 'bcryptjs';
+import { isValidLoginPin, isValidTransactionPin } from './auth/pin-policy';
 
 export const DEMO_USER_USERNAME = 'judgedemo';
 export const DEMO_USER_EMAIL = 'judge.demo@ajocomfi.app';
 export const DEMO_USER_PIN = '246810';
+export const DEMO_TX_PIN = '1357';
 
 @Injectable()
 export class AuthService implements OnModuleInit {
@@ -39,6 +41,13 @@ export class AuthService implements OnModuleInit {
       },
     });
     if (existing) {
+      if (!existing.transactionPinHash) {
+        const txHash = await bcrypt.hash(DEMO_TX_PIN, 10);
+        await this.prisma.user.update({
+          where: { id: existing.id },
+          data: { transactionPinHash: txHash, txPinFails: 0, txPinLockedUntil: null },
+        });
+      }
       const wallet = await this.prisma.wallet.findUnique({
         where: { userId: existing.id },
       });
@@ -57,6 +66,7 @@ export class AuthService implements OnModuleInit {
     }
 
     const pinHash = await bcrypt.hash(DEMO_USER_PIN, 10);
+    const transactionPinHash = await bcrypt.hash(DEMO_TX_PIN, 10);
     return this.prisma.$transaction(async (tx) => {
       const created = await tx.user.create({
         data: {
@@ -64,6 +74,7 @@ export class AuthService implements OnModuleInit {
           username: DEMO_USER_USERNAME,
           displayName: 'Ajo Judge Demo',
           pinHash,
+          transactionPinHash,
           ajoScore: 760,
           kycTier: 'TIER1',
         },
@@ -123,6 +134,7 @@ export class AuthService implements OnModuleInit {
       ...this.sign(user.id),
       user: this.safeUser(user),
       demoPin: DEMO_USER_PIN,
+      demoTxPin: DEMO_TX_PIN,
     };
   }
 
@@ -318,6 +330,116 @@ export class AuthService implements OnModuleInit {
     return { ok: true };
   }
 
+  async setTransactionPin(userId: string, newPin: string) {
+    const cleanPin = (newPin || '').trim();
+    if (!isValidTransactionPin(cleanPin)) {
+      throw new BadRequestException('Transaction PIN must be exactly 4 digits');
+    }
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user) throw new UnauthorizedException('User not found');
+
+    if (user.transactionPinHash) {
+      throw new BadRequestException(
+        'Transaction PIN is already set. Use Change Transaction PIN instead.',
+      );
+    }
+
+    const sameAsLogin = await bcrypt.compare(cleanPin, user.pinHash);
+    if (sameAsLogin) {
+      throw new BadRequestException(
+        'Transaction PIN must be different from your login PIN',
+      );
+    }
+
+    const transactionPinHash = await bcrypt.hash(cleanPin, 10);
+    const updated = await this.prisma.user.update({
+      where: { id: userId },
+      data: {
+        transactionPinHash,
+        txPinFails: 0,
+        txPinLockedUntil: null,
+      },
+    });
+
+    return { ok: true, user: this.safeUser(updated) };
+  }
+
+  async changeTransactionPin(
+    userId: string,
+    currentPin: string,
+    newPin: string,
+  ) {
+    const cleanCurr = (currentPin || '').trim();
+    const cleanNew = (newPin || '').trim();
+    if (!isValidTransactionPin(cleanCurr) || !isValidTransactionPin(cleanNew)) {
+      throw new BadRequestException('Transaction PIN must be exactly 4 digits');
+    }
+    if (cleanCurr === cleanNew) {
+      throw new BadRequestException(
+        'New transaction PIN must be different from current transaction PIN',
+      );
+    }
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user) throw new UnauthorizedException('User not found');
+    if (!user.transactionPinHash) {
+      throw new BadRequestException(
+        'Set your 4-digit transaction PIN first.',
+      );
+    }
+
+    const ok = await bcrypt.compare(cleanCurr, user.transactionPinHash);
+    if (!ok) {
+      throw new BadRequestException('Current transaction PIN is incorrect');
+    }
+
+    const transactionPinHash = await bcrypt.hash(cleanNew, 10);
+    const updated = await this.prisma.user.update({
+      where: { id: userId },
+      data: {
+        transactionPinHash,
+        txPinFails: 0,
+        txPinLockedUntil: null,
+      },
+    });
+
+    return { ok: true, user: this.safeUser(updated) };
+  }
+
+  async resetTransactionPin(
+    userId: string,
+    loginPin: string,
+    newPin: string,
+  ) {
+    const cleanLogin = (loginPin || '').trim();
+    const cleanNew = (newPin || '').trim();
+    if (!isValidLoginPin(cleanLogin)) {
+      throw new BadRequestException('Enter your 6-digit login PIN');
+    }
+    if (!isValidTransactionPin(cleanNew)) {
+      throw new BadRequestException('New transaction PIN must be exactly 4 digits');
+    }
+
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user) throw new UnauthorizedException('User not found');
+
+    const ok = await bcrypt.compare(cleanLogin, user.pinHash);
+    if (!ok) {
+      throw new BadRequestException('6-digit login PIN is incorrect');
+    }
+
+    const transactionPinHash = await bcrypt.hash(cleanNew, 10);
+    const updated = await this.prisma.user.update({
+      where: { id: userId },
+      data: {
+        transactionPinHash,
+        txPinFails: 0,
+        txPinLockedUntil: null,
+      },
+    });
+
+    return { ok: true, user: this.safeUser(updated) };
+  }
+
   async updateProfile(
     userId: string,
     displayName?: string,
@@ -394,6 +516,7 @@ export class AuthService implements OnModuleInit {
       ajoScore: u.ajoScore,
       kycTier: u.kycTier,
       status: u.status,
+      hasTransactionPin: Boolean(u.transactionPinHash),
       createdAt: u.createdAt,
     };
   }

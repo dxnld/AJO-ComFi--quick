@@ -1,6 +1,10 @@
 import { Injectable, BadRequestException } from '@nestjs/common';
 import { randomInt } from 'crypto';
 import { PrismaService } from '../prisma.service';
+import {
+  formatResendOtpError,
+  normalizeOtpTargetInput,
+} from './otp-errors';
 
 @Injectable()
 export class OtpService {
@@ -10,29 +14,11 @@ export class OtpService {
     key: string;
     channel: 'email' | 'phone';
   } {
-    const rawEmail = (target.email || '').trim().toLowerCase();
-    if (rawEmail) {
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
-        throw new BadRequestException('Enter a valid email address');
-      }
-      return { key: rawEmail, channel: 'email' };
+    const res = normalizeOtpTargetInput(target);
+    if (!res.ok) {
+      throw new BadRequestException(res.message);
     }
-
-    const rawPhone = (target.phone || '').trim();
-    if (rawPhone) {
-      if (rawPhone.includes('@')) {
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawPhone.toLowerCase())) {
-          throw new BadRequestException('Enter a valid email address');
-        }
-        return { key: rawPhone.toLowerCase(), channel: 'email' };
-      }
-      if (!/^\+?[0-9]{10,15}$/.test(rawPhone)) {
-        throw new BadRequestException('Enter a valid phone number (10-15 digits)');
-      }
-      return { key: rawPhone, channel: 'phone' };
-    }
-
-    throw new BadRequestException('Enter an email address');
+    return res.value;
   }
 
   async sendOtp(target: string | { email?: string; phone?: string }) {
@@ -69,10 +55,10 @@ export class OtpService {
         });
         if (!res.ok) {
           const errBody = (await res.json().catch(() => null)) as
-            | { message?: string }
+            | { message?: string; name?: string }
             | null;
           throw new BadRequestException(
-            errBody?.message || 'Failed to send OTP email',
+            formatResendOtpError(res.status, errBody),
           );
         }
         return { sent: true, channel: 'email' };

@@ -570,11 +570,33 @@ export const ProfileView: React.FC<{
           </button>
           <button
             type="button"
+            onClick={() =>
+              onNavigate(user.hasTransactionPin ? 'change-tx-pin' : 'set-tx-pin')
+            }
+            className="w-full py-3.5 flex items-center justify-between gap-4 text-left hover:opacity-80"
+          >
+            <span className="text-[var(--c-muted)]">Transaction PIN</span>
+            <span className="font-medium text-right inline-flex items-center gap-1.5">
+              <span
+                className={
+                  user.hasTransactionPin ? 'text-emerald-400' : 'text-amber-400'
+                }
+              >
+                {user.hasTransactionPin ? '4 digits · Set' : 'Set 4-digit PIN'}
+              </span>
+              <ChevronRight className="w-4 h-4 text-[var(--c-muted)]" />
+            </span>
+          </button>
+          <button
+            type="button"
             onClick={() => onNavigate('change-pin')}
             className="w-full py-3.5 flex items-center justify-between gap-4 text-left hover:opacity-80"
           >
-            <span className="text-[var(--c-muted)]">Change PIN</span>
-            <ChevronRight className="w-4 h-4 text-[var(--c-muted)]" />
+            <span className="text-[var(--c-muted)]">Change login PIN</span>
+            <span className="font-medium text-right inline-flex items-center gap-1.5">
+              <span className="text-xs text-[var(--c-muted)]">6 digits</span>
+              <ChevronRight className="w-4 h-4 text-[var(--c-muted)]" />
+            </span>
           </button>
           <button
             type="button"
@@ -1039,10 +1061,10 @@ export const ChangePinView: React.FC<{
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!/^\d{6}$/.test(currentPin) || !/^\d{6}$/.test(newPin)) {
-      return onNotify('PIN must be 6 digits', true);
+      return onNotify('Login PIN must be 6 digits', true);
     }
     if (newPin !== confirmPin) {
-      return onNotify('New PINs do not match', true);
+      return onNotify('New login PINs do not match', true);
     }
     setBusy(true);
     try {
@@ -1050,7 +1072,7 @@ export const ChangePinView: React.FC<{
         method: 'POST',
         body: JSON.stringify({ currentPin, newPin }),
       });
-      onNotify('PIN changed successfully');
+      onNotify('6-digit login PIN changed');
       onBack();
     } catch (err: any) {
       onNotify(err.message, true);
@@ -1070,12 +1092,17 @@ export const ChangePinView: React.FC<{
         >
           <ArrowLeft className="w-4 h-4" />
         </button>
-        <h1 className="font-display text-lg font-bold">Change PIN</h1>
+        <div>
+          <h1 className="font-display text-lg font-bold">Change login PIN</h1>
+          <p className="text-xs text-[var(--c-muted)]">
+            6 digits used only to log in to your account
+          </p>
+        </div>
       </div>
 
       <div>
         <label className="block text-xs text-[var(--c-muted)] mb-1.5">
-          Current PIN
+          Current login PIN
         </label>
         <input
           type="password"
@@ -1091,7 +1118,7 @@ export const ChangePinView: React.FC<{
 
       <div>
         <label className="block text-xs text-[var(--c-muted)] mb-1.5">
-          New PIN
+          New login PIN
         </label>
         <input
           type="password"
@@ -1110,7 +1137,7 @@ export const ChangePinView: React.FC<{
 
       <div>
         <label className="block text-xs text-[var(--c-muted)] mb-1.5">
-          Confirm new PIN
+          Confirm new login PIN
         </label>
         <input
           type="password"
@@ -1130,7 +1157,196 @@ export const ChangePinView: React.FC<{
         className="btn-primary w-full min-h-[48px] rounded-xl text-sm font-semibold flex items-center justify-center gap-2"
       >
         <Check className="w-4 h-4" />
-        {busy ? 'Saving...' : 'Save PIN'}
+        {busy ? 'Saving...' : 'Save login PIN'}
+      </button>
+    </form>
+  );
+};
+
+export const ChangeTransactionPinView: React.FC<{
+  onBack: () => void;
+  onUpdated: (user: User) => Promise<void> | void;
+  onNotify: (msg: string, bad?: boolean) => void;
+}> = ({ onBack, onUpdated, onNotify }) => {
+  const [mode, setMode] = useState<'change' | 'reset'>('change');
+  const [currentPin, setCurrentPin] = useState('');
+  const [loginPin, setLoginPin] = useState('');
+  const [newPin, setNewPin] = useState('');
+  const [confirmPin, setConfirmPin] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!/^\d{4}$/.test(newPin)) {
+      return onNotify('Transaction PIN must be exactly 4 digits', true);
+    }
+    if (newPin !== confirmPin) {
+      return onNotify('New transaction PINs do not match', true);
+    }
+
+    setBusy(true);
+    try {
+      if (mode === 'change') {
+        if (!/^\d{4}$/.test(currentPin)) {
+          return onNotify('Enter your current 4-digit transaction PIN', true);
+        }
+        const res = await apiCall<{ ok: boolean; user: User }>(
+          '/auth/change-transaction-pin',
+          {
+            method: 'POST',
+            body: JSON.stringify({ currentPin, newPin }),
+          },
+        );
+        await onUpdated(res.user);
+        onNotify('4-digit transaction PIN updated');
+        onBack();
+      } else {
+        if (!/^\d{6}$/.test(loginPin)) {
+          return onNotify('Enter your 6-digit login PIN', true);
+        }
+        const res = await apiCall<{ ok: boolean; user: User }>(
+          '/auth/reset-transaction-pin',
+          {
+            method: 'POST',
+            body: JSON.stringify({ loginPin, newPin }),
+          },
+        );
+        await onUpdated(res.user);
+        onNotify('4-digit transaction PIN reset');
+        onBack();
+      }
+    } catch (err: any) {
+      onNotify(err.message, true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form onSubmit={handleSubmit} className="max-w-lg mx-auto space-y-5">
+      <div className="flex items-center gap-3">
+        <button
+          type="button"
+          onClick={onBack}
+          className="w-10 h-10 rounded-full surface-card flex items-center justify-center hover:bg-[var(--c-surface-2)]"
+          aria-label="Back"
+        >
+          <ArrowLeft className="w-4 h-4" />
+        </button>
+        <div>
+          <h1 className="font-display text-lg font-bold">Transaction PIN</h1>
+          <p className="text-xs text-[var(--c-muted)]">
+            4 digits used to authorize transfers, circles, loans &amp; withdrawals
+          </p>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2 surface-card rounded-2xl p-1.5">
+        <button
+          type="button"
+          onClick={() => setMode('change')}
+          className={`min-h-[38px] rounded-xl text-xs font-semibold transition-colors ${
+            mode === 'change'
+              ? 'bg-[var(--c-accent)] text-white'
+              : 'text-[var(--c-muted)] hover:text-[var(--c-text)]'
+          }`}
+        >
+          Change with Tx PIN
+        </button>
+        <button
+          type="button"
+          onClick={() => setMode('reset')}
+          className={`min-h-[38px] rounded-xl text-xs font-semibold transition-colors ${
+            mode === 'reset'
+              ? 'bg-[var(--c-accent)] text-white'
+              : 'text-[var(--c-muted)] hover:text-[var(--c-text)]'
+          }`}
+        >
+          Reset with login PIN
+        </button>
+      </div>
+
+      {mode === 'change' ? (
+        <div>
+          <label className="block text-xs text-[var(--c-muted)] mb-1.5">
+            Current 4-digit transaction PIN
+          </label>
+          <input
+            type="password"
+            inputMode="numeric"
+            maxLength={4}
+            required
+            value={currentPin}
+            onChange={(e) =>
+              setCurrentPin(e.target.value.replace(/\D/g, '').slice(0, 4))
+            }
+            placeholder="4 digits"
+            className="w-full min-h-[48px] rounded-xl surface-card px-3.5 text-sm num tracking-[0.28em]"
+          />
+        </div>
+      ) : (
+        <div>
+          <label className="block text-xs text-[var(--c-muted)] mb-1.5">
+            Your 6-digit login PIN
+          </label>
+          <input
+            type="password"
+            inputMode="numeric"
+            maxLength={6}
+            required
+            value={loginPin}
+            onChange={(e) =>
+              setLoginPin(e.target.value.replace(/\D/g, '').slice(0, 6))
+            }
+            placeholder="6 digits"
+            className="w-full min-h-[48px] rounded-xl surface-card px-3.5 text-sm num tracking-[0.2em]"
+          />
+        </div>
+      )}
+
+      <div>
+        <label className="block text-xs text-[var(--c-muted)] mb-1.5">
+          New 4-digit transaction PIN
+        </label>
+        <input
+          type="password"
+          inputMode="numeric"
+          maxLength={4}
+          required
+          value={newPin}
+          onChange={(e) =>
+            setNewPin(e.target.value.replace(/\D/g, '').slice(0, 4))
+          }
+          placeholder="4 digits"
+          className="w-full min-h-[48px] rounded-xl surface-card px-3.5 text-sm num tracking-[0.28em]"
+        />
+      </div>
+
+      <div>
+        <label className="block text-xs text-[var(--c-muted)] mb-1.5">
+          Confirm new 4-digit transaction PIN
+        </label>
+        <input
+          type="password"
+          inputMode="numeric"
+          maxLength={4}
+          required
+          value={confirmPin}
+          onChange={(e) =>
+            setConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 4))
+          }
+          placeholder="4 digits"
+          className="w-full min-h-[48px] rounded-xl surface-card px-3.5 text-sm num tracking-[0.28em]"
+        />
+      </div>
+
+      <button
+        type="submit"
+        disabled={busy}
+        className="btn-primary w-full min-h-[48px] rounded-xl text-sm font-semibold flex items-center justify-center gap-2"
+      >
+        <Check className="w-4 h-4" />
+        {busy ? 'Saving...' : 'Save 4-digit transaction PIN'}
       </button>
     </form>
   );

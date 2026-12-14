@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 import * as bcrypt from 'bcryptjs';
 import { PrismaService } from './prisma.service';
+import { precheckTransactionPinInput } from './auth/pin-policy';
 
 @Injectable()
 export class PinGuard implements CanActivate {
@@ -22,51 +23,65 @@ export class PinGuard implements CanActivate {
     }
 
     const pin = typeof req.body?.pin === 'string' ? req.body.pin : '';
-    if (!/^\d{6}$/.test(pin)) {
-      throw new BadRequestException('A 6-digit PIN is required');
-    }
 
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
-      select: { id: true, pinHash: true, pinFails: true, pinLockedUntil: true },
+      select: {
+        id: true,
+        transactionPinHash: true,
+        txPinFails: true,
+        txPinLockedUntil: true,
+      },
     });
 
     if (!user) {
       throw new UnauthorizedException('User not found');
     }
 
-    const now = new Date();
-    if (user.pinLockedUntil && new Date(user.pinLockedUntil) > now) {
-      throw new HttpException(
-        'Too many wrong PIN attempts. Try again in 15 minutes.',
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
+    const check = precheckTransactionPinInput({
+      pin,
+      transactionPinHash: user.transactionPinHash,
+      txPinFails: user.txPinFails || 0,
+      txPinLockedUntil: user.txPinLockedUntil,
+    });
+
+    if (!check.ok) {
+      if (check.code === 'LOCKED') {
+        throw new HttpException(check.message, HttpStatus.TOO_MANY_REQUESTS);
+      }
+      throw new BadRequestException(check.message);
     }
 
-    const ok = await bcrypt.compare(pin, user.pinHash);
+    const ok = await bcrypt.compare(
+      check.cleanPin,
+      user.transactionPinHash as string,
+    );
     if (!ok) {
-      const fails = (user.pinFails || 0) + 1;
-      const lockedUntil = fails >= 3 ? new Date(Date.now() + 15 * 60 * 1000) : null;
+      const fails = (user.txPinFails || 0) + 1;
+      const lockedUntil =
+        fails >= 3 ? new Date(Date.now() + 15 * 60 * 1000) : null;
       await this.prisma.user.update({
         where: { id: userId },
         data: {
-          pinFails: fails,
-          pinLockedUntil: lockedUntil,
+          txPinFails: fails,
+          txPinLockedUntil: lockedUntil,
         },
       });
       if (lockedUntil) {
         throw new HttpException(
-          'Too many wrong PIN attempts. PIN locked for 15 minutes.',
+          'Too many wrong transaction PIN attempts. Locked for 15 minutes.',
           HttpStatus.TOO_MANY_REQUESTS,
         );
       }
-      throw new BadRequestException(`Incorrect PIN (${3 - fails} tries left)`);
+      throw new BadRequestException(
+        `Incorrect transaction PIN (${3 - fails} tries left)`,
+      );
     }
 
-    if (user.pinFails > 0 || user.pinLockedUntil) {
+    if ((user.txPinFails || 0) > 0 || user.txPinLockedUntil) {
       await this.prisma.user.update({
         where: { id: userId },
-        data: { pinFails: 0, pinLockedUntil: null },
+        data: { txPinFails: 0, txPinLockedUntil: null },
       });
     }
 

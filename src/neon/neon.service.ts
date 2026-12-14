@@ -292,6 +292,7 @@ export class NeonService {
         ajoScore: user.ajoScore,
         kycTier: user.kycTier,
         status: user.status,
+        hasTransactionPin: Boolean((user as any).transactionPinHash),
         createdAt: user.createdAt,
       },
     };
