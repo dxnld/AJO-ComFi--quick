@@ -50,6 +50,8 @@ import { NeonController } from './neon/neon.controller';
 import { NeonService } from './neon/neon.service';
 import { BeeAgentsController } from './bee-agents/bee-agents.controller';
 import { BeeAgentsService } from './bee-agents/bee-agents.service';
+import { VideoCallController } from './video-calls/video-call.controller';
+import { VideoCallGateway } from './video-calls/video-call.gateway';
 
 const RUNTIME_JWT_SECRET = process.env.JWT_SECRET || randomBytes(32).toString('hex');
 
@@ -90,6 +92,7 @@ const RUNTIME_JWT_SECRET = process.env.JWT_SECRET || randomBytes(32).toString('h
     WellKnownAgentController,
     NeonController,
     BeeAgentsController,
+    VideoCallController,
   ],
 
   providers: [
@@ -110,6 +113,7 @@ const RUNTIME_JWT_SECRET = process.env.JWT_SECRET || randomBytes(32).toString('h
     CeloAgentService,
     NeonService,
     BeeAgentsService,
+    VideoCallGateway,
   ],
 })
 export class AppModule {}

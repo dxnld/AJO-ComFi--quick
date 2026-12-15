@@ -16,6 +16,7 @@ import {
   LogOut,
   MessageSquare,
   MoreVertical,
+  Phone,
   Plus,
   RotateCcw,
   Search,
@@ -24,14 +25,16 @@ import {
   Shuffle,
   SlidersHorizontal,
   Users,
+  Video,
 } from 'lucide-react';
 import {
   createRealtimeClient,
   type SealedLiveQuery,
 } from '@neon/realtime/client';
-import { apiCall, naira, shortDate } from '../api';
+import { apiCall, getAuthToken, naira, shortDate } from '../api';
 import {
   ArchivedCircleItem,
+  CallRoomSnapshot,
   CircleMessage,
   CircleProgress,
   CommunityDetail,
@@ -39,6 +42,7 @@ import {
   ContributionItem,
   FormerMemberItem,
   MyPosition,
+  PendingCallLaunch,
   ReviewData,
   TabName,
   User,
@@ -46,6 +50,7 @@ import {
 import { SegmentedRing } from './AjoLogo';
 import { SpiderEmptyState } from './SpiderEmptyState';
 import { AgentBadge } from './AgentsSection';
+import { CircleVideoCallModal } from './CircleVideoCallModal';
 
 export const CirclesListView: React.FC<{
   myCircles: CommunitySummary[];
@@ -632,6 +637,9 @@ export const CreateCircleView: React.FC<{
 export const CircleDetailView: React.FC<{
   communityId: string;
   user: User;
+  pendingCallLaunch?: PendingCallLaunch | null;
+  onConsumeCallLaunch?: () => void;
+  onCallActiveChange?: (communityId: string | null) => void;
   onBack: () => void;
   onRefreshGlobal: () => Promise<void>;
   onReviewThenPin: (data: ReviewData) => void;
@@ -639,6 +647,9 @@ export const CircleDetailView: React.FC<{
 }> = ({
   communityId,
   user,
+  pendingCallLaunch,
+  onConsumeCallLaunch,
+  onCallActiveChange,
   onBack,
   onRefreshGlobal,
   onReviewThenPin,
@@ -662,7 +673,15 @@ export const CircleDetailView: React.FC<{
   );
   const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
   const [lifecycleBusy, setLifecycleBusy] = useState(false);
+  const [callRoom, setCallRoom] = useState<CallRoomSnapshot | null>(null);
+  const [videoCallOpen, setVideoCallOpen] = useState(false);
+  const [callLaunchMode, setCallLaunchMode] = useState<'video' | 'audio'>('video');
   const [loading, setLoading] = useState(true);
+
+  const launchCall = (mode: 'video' | 'audio') => {
+    setCallLaunchMode(mode);
+    setVideoCallOpen(true);
+  };
 
   const loadAll = async () => {
     setLoading(true);
@@ -682,16 +701,20 @@ export const CircleDetailView: React.FC<{
       setMessages(msgs);
 
       if (detail.isMember || detail.isOwner) {
-        const [prog, form] = await Promise.all([
+        const [prog, form, callSnap] = await Promise.all([
           apiCall<CircleProgress>(`/communities/${communityId}/progress`).catch(
             () => null,
           ),
           apiCall<FormerMemberItem[]>(
             `/communities/${communityId}/former-members`,
           ).catch(() => []),
+          apiCall<CallRoomSnapshot>(`/communities/${communityId}/call`).catch(
+            () => null,
+          ),
         ]);
         setProgress(prog);
         setFormer(form);
+        if (callSnap) setCallRoom(callSnap);
       }
       if (detail.isMember) {
         const pos = await apiCall<MyPosition>(
@@ -709,8 +732,113 @@ export const CircleDetailView: React.FC<{
   useEffect(() => {
     setSubView('detail');
     setMenuOpen(false);
+    setVideoCallOpen(false);
+    setCallRoom(null);
     void loadAll();
   }, [communityId]);
+
+  useEffect(() => {
+    onCallActiveChange?.(videoCallOpen ? communityId : null);
+    return () => {
+      onCallActiveChange?.(null);
+    };
+  }, [videoCallOpen, communityId, onCallActiveChange]);
+
+  useEffect(() => {
+    if (!pendingCallLaunch || pendingCallLaunch.communityId !== communityId) {
+      return;
+    }
+    if (!circle || circle.id !== communityId) return;
+    if (
+      (!circle.isMember && !circle.isOwner) ||
+      circle.status === 'CANCELLED' ||
+      circle.status === 'ARCHIVED'
+    ) {
+      onConsumeCallLaunch?.();
+      return;
+    }
+    setSubView('chat');
+    setCallLaunchMode(pendingCallLaunch.mode);
+    setVideoCallOpen(true);
+    onConsumeCallLaunch?.();
+  }, [pendingCallLaunch, communityId, circle, onConsumeCallLaunch]);
+
+  useEffect(() => {
+    if (
+      videoCallOpen ||
+      (!circle?.isMember && !circle?.isOwner) ||
+      circle?.status === 'CANCELLED' ||
+      circle?.status === 'ARCHIVED'
+    ) {
+      return;
+    }
+
+    const token = getAuthToken();
+    if (!token) return;
+
+    let cancelled = false;
+    let ws: WebSocket | null = null;
+    let reconnectTimer: number | undefined;
+    let heartbeat: number | undefined;
+
+    const connectWatcher = () => {
+      if (cancelled) return;
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(`${protocol}//${window.location.host}/ws/video`);
+
+      ws.onopen = () => {
+        if (cancelled) {
+          ws?.close();
+          return;
+        }
+        ws?.send(
+          JSON.stringify({
+            type: 'auth',
+            token,
+            communityId,
+            join: false,
+          }),
+        );
+        window.clearInterval(heartbeat);
+        heartbeat = window.setInterval(() => {
+          if (ws?.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'ping' }));
+          }
+        }, 25_000);
+      };
+
+      ws.onmessage = (event) => {
+        if (cancelled) return;
+        try {
+          const msg = JSON.parse(String(event.data));
+          if (
+            (msg.type === 'authenticated' || msg.type === 'room-state') &&
+            msg.room
+          ) {
+            setCallRoom(msg.room as CallRoomSnapshot);
+          }
+        } catch {
+          // ignore malformed messages
+        }
+      };
+
+      ws.onclose = () => {
+        window.clearInterval(heartbeat);
+        if (!cancelled) {
+          reconnectTimer = window.setTimeout(connectWatcher, 4_000);
+        }
+      };
+    };
+
+    connectWatcher();
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(heartbeat);
+      window.clearTimeout(reconnectTimer);
+      ws?.close();
+    };
+  }, [communityId, circle?.isMember, circle?.isOwner, circle?.status, videoCallOpen]);
 
   useEffect(() => {
     if (subView !== 'chat' || (!circle?.isMember && !circle?.isOwner)) return;
@@ -1007,15 +1135,22 @@ export const CircleDetailView: React.FC<{
 
   const goInnerBack = () => {
     if (subView === 'former') setSubView('admin');
-    else if (subView !== 'detail') setSubView('detail');
-    else onBack();
+    else if (subView !== 'detail') {
+      setVideoCallOpen(false);
+      setSubView('detail');
+    } else onBack();
   };
+
+  const canVideoCall =
+    Boolean(circle.isMember || circle.isOwner) &&
+    circle.status !== 'CANCELLED' &&
+    circle.status !== 'ARCHIVED';
 
   return (
     <div className="max-w-lg mx-auto space-y-5 relative">
       {subView === 'detail' && (
         <>
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center justify-between gap-2.5">
             <div className="flex items-center gap-3 min-w-0">
               <button
                 type="button"
@@ -1174,7 +1309,9 @@ export const CircleDetailView: React.FC<{
           <button
             type="button"
             onClick={() => setSubView('chat')}
-            className="w-full text-left surface-card rounded-2xl p-4 flex items-center justify-between gap-3 hover:bg-[var(--c-surface-2)]"
+            className={`w-full text-left surface-card rounded-2xl p-4 flex items-center justify-between gap-3 hover:bg-[var(--c-surface-2)] ${
+              canVideoCall && callRoom?.active ? 'border border-emerald-500/45' : ''
+            }`}
           >
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-10 h-10 rounded-full surface-muted flex items-center justify-center text-[var(--c-lilac)] shrink-0">
@@ -1183,9 +1320,11 @@ export const CircleDetailView: React.FC<{
               <div className="min-w-0">
                 <div className="text-sm font-bold">Group chat</div>
                 <div className="text-xs text-[var(--c-muted)] truncate">
-                  {latestMsg
-                    ? `${latestMsg.user?.displayName || 'Member'}: ${latestMsg.content}`
-                    : 'Coordinate draw dates and round reminders'}
+                  {canVideoCall && callRoom?.active
+                    ? `Live AJO ComFi call (${callRoom.participantCount} in call) · Open chat to join`
+                    : latestMsg
+                      ? `${latestMsg.user?.displayName || 'Member'}: ${latestMsg.content}`
+                      : 'Chat, audio & video calls with members'}
                 </div>
               </div>
             </div>
@@ -1263,15 +1402,122 @@ export const CircleDetailView: React.FC<{
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setMenuOpen((o) => !o)}
-              className="w-10 h-10 rounded-full surface-card flex items-center justify-center hover:bg-[var(--c-surface-2)] shrink-0"
-              aria-label="Circle menu"
-            >
-              <MoreVertical className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {canVideoCall && !videoCallOpen && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => launchCall('audio')}
+                    data-testid="group-chat-audio-call-btn"
+                    aria-label={callRoom?.active ? 'Join group audio call' : 'Start group audio call'}
+                    className="min-h-[44px] min-w-[44px] sm:px-3 rounded-full text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 surface-card hover:bg-[var(--c-surface-2)]"
+                  >
+                    <Phone className="w-4 h-4 text-[var(--c-lilac)] shrink-0" />
+                    <span className="hidden sm:inline">Audio</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => launchCall('video')}
+                    data-testid="group-chat-video-call-btn"
+                    aria-label={callRoom?.active ? 'Join group video call' : 'Start group video call'}
+                    className={`min-h-[44px] px-3 rounded-full text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 ${
+                      callRoom?.active
+                        ? 'btn-primary'
+                        : 'surface-card hover:bg-[var(--c-surface-2)]'
+                    }`}
+                  >
+                    <Video className="w-4 h-4 shrink-0" />
+                    <span>
+                      {callRoom?.active
+                        ? `Join (${callRoom.participantCount})`
+                        : 'Video'}
+                    </span>
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setMenuOpen((o) => !o)}
+                className="w-11 h-11 rounded-full surface-card flex items-center justify-center hover:bg-[var(--c-surface-2)] shrink-0"
+                aria-label="Circle menu"
+              >
+                <MoreVertical className="w-4 h-4" />
+              </button>
+            </div>
           </div>
+
+          {canVideoCall && videoCallOpen && (
+            <CircleVideoCallModal
+              communityId={communityId}
+              communityName={circle.name}
+              user={user}
+              initialMode={callLaunchMode}
+              embedded
+              onClose={() => {
+                setVideoCallOpen(false);
+                setCallRoom((prev) => {
+                  if (!prev) return prev;
+                  const remaining = prev.participants.filter(
+                    (p) => p.userId !== user.id,
+                  );
+                  return {
+                    ...prev,
+                    active: remaining.length > 0,
+                    participantCount: remaining.length,
+                    participants: remaining,
+                  };
+                });
+                window.setTimeout(() => {
+                  apiCall<CallRoomSnapshot>(`/communities/${communityId}/call`)
+                    .then(setCallRoom)
+                    .catch(() => {});
+                }, 200);
+              }}
+              onNotify={onNotify}
+              onRoomUpdate={setCallRoom}
+            />
+          )}
+
+          {canVideoCall && callRoom?.active && !videoCallOpen && (
+            <div
+              data-testid="live-call-banner"
+              className="surface-card rounded-2xl p-3.5 border border-emerald-500/45 flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-full bg-[var(--c-accent)] text-white flex items-center justify-center shrink-0">
+                  <Video className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-bold">
+                    AJO ComFi call live ({callRoom.participantCount} in call)
+                  </div>
+                  <div className="text-[11px] text-[var(--c-muted)] truncate">
+                    {callRoom.participants
+                      .map((p) => p.displayName || p.username)
+                      .join(', ')}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => launchCall('audio')}
+                  className="surface-muted hover:bg-[var(--c-surface-2)] min-h-[40px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Phone className="w-3.5 h-3.5" />
+                  Audio
+                </button>
+                <button
+                  type="button"
+                  onClick={() => launchCall('video')}
+                  className="btn-primary min-h-[40px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Video className="w-3.5 h-3.5" />
+                  Join video
+                </button>
+              </div>
+            </div>
+          )}
 
           {menuOpen && (
             <div className="absolute right-0 top-12 z-30 w-64 surface-card rounded-2xl shadow-2xl p-2 divide-y divide-[var(--c-border)]">

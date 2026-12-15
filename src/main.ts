@@ -6,6 +6,7 @@ import { existsSync } from 'fs';
 import { join } from 'path';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
+import { VideoCallGateway } from './video-calls/video-call.gateway';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
@@ -83,6 +84,7 @@ async function bootstrap() {
 
   const port = Number(process.env.PORT || 3000);
   await app.listen(port, '0.0.0.0');
+  app.get(VideoCallGateway).attachToHttpServer(app.getHttpServer());
 }
 
 bootstrap();

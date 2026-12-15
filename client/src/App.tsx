@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -15,13 +15,15 @@ import {
   Target,
   Wallet as WalletIcon,
 } from 'lucide-react';
-import { apiCall, naira, setAuthToken, shortDate } from './api';
+import { apiCall, getAuthToken, naira, setAuthToken, shortDate } from './api';
 import {
   BankAccount,
   CeloStatus,
   CommunitySummary,
+  IncomingCallAlert,
   KycInfo,
   NotificationItem,
+  PendingCallLaunch,
   PinFlow,
   ReceiptData,
   ReviewData,
@@ -31,6 +33,8 @@ import {
   User,
   WalletBalance,
 } from './types';
+import { IncomingCallBanner } from './components/IncomingCallBanner';
+import { startIncomingRingtone, stopCallTones } from './utils/callRingtone';
 import { AuthView } from './components/AuthView';
 import { LegalModal } from './components/LegalModal';
 import {
@@ -168,6 +172,157 @@ export const App: React.FC = () => {
     const params = new URLSearchParams(window.location.search);
     return params.get('paystack_ref') || params.get('reference');
   });
+
+  const [incomingCall, setIncomingCall] = useState<IncomingCallAlert | null>(null);
+  const [pendingCallLaunch, setPendingCallLaunch] =
+    useState<PendingCallLaunch | null>(null);
+  const [activeCallCommunityId, setActiveCallCommunityId] = useState<string | null>(
+    null,
+  );
+  const userWsRef = useRef<WebSocket | null>(null);
+  const activeCallCommunityIdRef = useRef<string | null>(null);
+  const ringTimeoutRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    activeCallCommunityIdRef.current = activeCallCommunityId;
+  }, [activeCallCommunityId]);
+
+  useEffect(() => {
+    if (!user?.id) {
+      stopCallTones();
+      window.clearTimeout(ringTimeoutRef.current);
+      setIncomingCall(null);
+      setPendingCallLaunch(null);
+      setActiveCallCommunityId(null);
+      return;
+    }
+
+    const token = getAuthToken();
+    if (!token) return;
+
+    let cancelled = false;
+    let heartbeat: number | undefined;
+    let reconnectTimer: number | undefined;
+
+    const connectUserInbox = () => {
+      if (cancelled) return;
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${protocol}//${window.location.host}/ws/video`);
+      userWsRef.current = ws;
+
+      ws.onopen = () => {
+        if (cancelled) {
+          ws.close();
+          return;
+        }
+        ws.send(JSON.stringify({ type: 'auth-user', token }));
+        window.clearInterval(heartbeat);
+        heartbeat = window.setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'ping' }));
+          }
+        }, 25_000);
+      };
+
+      ws.onmessage = (event) => {
+        if (cancelled) return;
+        let msg: any;
+        try {
+          msg = JSON.parse(String(event.data));
+        } catch {
+          return;
+        }
+
+        if (msg.type === 'incoming-call' && msg.call?.communityId) {
+          const call = msg.call as IncomingCallAlert;
+          if (activeCallCommunityIdRef.current === call.communityId) {
+            return;
+          }
+          setIncomingCall(call);
+          startIncomingRingtone();
+          window.clearTimeout(ringTimeoutRef.current);
+          ringTimeoutRef.current = window.setTimeout(() => {
+            stopCallTones();
+            setIncomingCall((curr) =>
+              curr?.communityId === call.communityId ? null : curr,
+            );
+          }, 45_000);
+        } else if (
+          (msg.type === 'call-ended' || msg.type === 'call-dismissed') &&
+          typeof msg.communityId === 'string'
+        ) {
+          setIncomingCall((curr) => {
+            if (curr?.communityId === msg.communityId) {
+              stopCallTones();
+              window.clearTimeout(ringTimeoutRef.current);
+              return null;
+            }
+            return curr;
+          });
+        }
+      };
+
+      ws.onclose = () => {
+        window.clearInterval(heartbeat);
+        if (userWsRef.current === ws) {
+          userWsRef.current = null;
+        }
+        if (!cancelled) {
+          reconnectTimer = window.setTimeout(connectUserInbox, 3_000);
+        }
+      };
+    };
+
+    connectUserInbox();
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(heartbeat);
+      window.clearTimeout(reconnectTimer);
+      window.clearTimeout(ringTimeoutRef.current);
+      stopCallTones();
+      if (userWsRef.current) {
+        userWsRef.current.close();
+        userWsRef.current = null;
+      }
+    };
+  }, [user?.id]);
+
+  const handleAcceptIncomingCall = (mode: 'video' | 'audio') => {
+    if (!incomingCall) return;
+    const call = incomingCall;
+    stopCallTones();
+    window.clearTimeout(ringTimeoutRef.current);
+    setIncomingCall(null);
+    setActiveCircleId(call.communityId);
+    setPendingCallLaunch({
+      communityId: call.communityId,
+      mode,
+      key: Date.now(),
+    });
+    navigate('circle');
+  };
+
+  const handleDeclineIncomingCall = () => {
+    if (!incomingCall) return;
+    const targetCommunityId = incomingCall.communityId;
+    stopCallTones();
+    window.clearTimeout(ringTimeoutRef.current);
+    setIncomingCall(null);
+    const ws = userWsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(
+        JSON.stringify({
+          type: 'decline-call',
+          communityId: targetCommunityId,
+        }),
+      );
+    }
+  };
+
+  const handleConsumeCallLaunch = useCallback(() => {
+    setPendingCallLaunch(null);
+  }, []);
 
   useEffect(() => {
     if (!pendingPaystackRef || !user) return;
@@ -406,6 +561,14 @@ export const App: React.FC = () => {
 
       <LegalModal kind={legal} onClose={() => setLegal(null)} />
       <OfflineIndicator />
+
+      {user && incomingCall && (
+        <IncomingCallBanner
+          call={incomingCall}
+          onAccept={handleAcceptIncomingCall}
+          onDecline={handleDeclineIncomingCall}
+        />
+      )}
 
       {user && showSetTxPin && !user.hasTransactionPin && (
         <SetTransactionPinScreen
@@ -825,6 +988,9 @@ export const App: React.FC = () => {
               <CircleDetailView
                 communityId={activeCircleId}
                 user={user}
+                pendingCallLaunch={pendingCallLaunch}
+                onConsumeCallLaunch={handleConsumeCallLaunch}
+                onCallActiveChange={setActiveCallCommunityId}
                 onBack={goBack}
                 onRefreshGlobal={() => refreshData()}
                 onReviewThenPin={reviewThenPin}

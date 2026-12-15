@@ -220,6 +220,48 @@ export interface CircleMessage {
   user?: { username: string; displayName: string };
 }
 
+export type CallMediaMode = 'av' | 'audio' | 'viewer';
+
+export interface CallMediaState {
+  audioEnabled: boolean;
+  videoEnabled: boolean;
+  screenSharing: boolean;
+  mediaMode: CallMediaMode;
+}
+
+export interface CallParticipant {
+  userId: string;
+  username: string;
+  displayName: string;
+  joinedAt: string;
+  media: CallMediaState;
+}
+
+export interface CallRoomSnapshot {
+  communityId: string;
+  active: boolean;
+  callType?: 'video' | 'audio' | null;
+  startedAt: string | null;
+  participantCount: number;
+  participants: CallParticipant[];
+}
+
+export interface IncomingCallAlert {
+  communityId: string;
+  communityName: string;
+  callerUserId: string;
+  callerUsername: string;
+  callerDisplayName: string;
+  callType: 'video' | 'audio';
+  startedAt: string;
+}
+
+export interface PendingCallLaunch {
+  communityId: string;
+  mode: 'video' | 'audio';
+  key: number;
+}
+
 export interface ContributionItem {
   id: string;
   userId?: string;
