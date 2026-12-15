@@ -1,7 +1,32 @@
-import { Body, Controller, Get, Patch, Post, Req, UseGuards } from '@nestjs/common';
-import { IsEmail, IsOptional, IsString, Length, Matches, MinLength } from 'class-validator';
+import {
+  Body,
+  Controller,
+  ForbiddenException,
+  Get,
+  Patch,
+  Post,
+  Req,
+  Res,
+  UseGuards,
+} from '@nestjs/common';
+import {
+  IsBoolean,
+  IsEmail,
+  IsOptional,
+  IsString,
+  Length,
+  Matches,
+  MinLength,
+} from 'class-validator';
 import { AuthService } from '../auth.service';
 import { JwtAuthGuard } from './jwt.guard';
+import {
+  REMEMBER_COOKIE_NAME,
+  buildClearRememberCookieHeader,
+  buildRememberSetCookieHeader,
+  parseCookieValue,
+  verifySameOriginMutation,
+} from './remember-cookie';
 
 class RegisterDto {
   @IsEmail()
@@ -37,6 +62,10 @@ class LoginDto {
   @IsString()
   @Length(6, 6)
   pin!: string;
+
+  @IsOptional()
+  @IsBoolean()
+  rememberMe?: boolean;
 }
 
 class ChangePinDto {
@@ -113,13 +142,73 @@ export class AuthController {
   constructor(private auth: AuthService) {}
 
   @Post('register')
-  register(@Body() d: RegisterDto) {
-    return this.auth.register(d.email, d.username, d.displayName, d.pin, d.phone);
+  async register(
+    @Body() d: RegisterDto,
+    @Res({ passthrough: true }) res: any,
+  ) {
+    const result = await this.auth.register(
+      d.email,
+      d.username,
+      d.displayName,
+      d.pin,
+      d.phone,
+    );
+    res.setHeader('Set-Cookie', buildClearRememberCookieHeader());
+    return result;
   }
 
   @Post('login')
-  login(@Body() d: LoginDto) {
-    return this.auth.login((d.email || d.username || '').trim(), d.pin);
+  async login(
+    @Body() d: LoginDto,
+    @Res({ passthrough: true }) res: any,
+  ) {
+    const result = await this.auth.login(
+      (d.email || d.username || '').trim(),
+      d.pin,
+    );
+    if (d.rememberMe) {
+      const rememberToken = this.auth.signRememberToken(result.user.id);
+      res.setHeader('Set-Cookie', buildRememberSetCookieHeader(rememberToken));
+    } else {
+      res.setHeader('Set-Cookie', buildClearRememberCookieHeader());
+    }
+    return result;
+  }
+
+  @Post('session')
+  async restoreSession(
+    @Req() req: any,
+    @Res({ passthrough: true }) res: any,
+  ) {
+    if (!verifySameOriginMutation(req.headers)) {
+      throw new ForbiddenException('Origin verification failed');
+    }
+    const cookieToken = parseCookieValue(
+      req.headers['cookie'],
+      REMEMBER_COOKIE_NAME,
+    );
+    if (!cookieToken) {
+      return { authenticated: false };
+    }
+    try {
+      const session = await this.auth.restoreRememberedSession(cookieToken);
+      return { authenticated: true, ...session };
+    } catch {
+      res.setHeader('Set-Cookie', buildClearRememberCookieHeader());
+      return { authenticated: false };
+    }
+  }
+
+  @Post('logout')
+  logout(
+    @Req() req: any,
+    @Res({ passthrough: true }) res: any,
+  ) {
+    if (!verifySameOriginMutation(req.headers)) {
+      throw new ForbiddenException('Origin verification failed');
+    }
+    res.setHeader('Set-Cookie', buildClearRememberCookieHeader());
+    return { ok: true };
   }
 
   @Post('demo-login')

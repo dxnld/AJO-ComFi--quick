@@ -15,7 +15,15 @@ import {
   Target,
   Wallet as WalletIcon,
 } from 'lucide-react';
-import { apiCall, getAuthToken, naira, setAuthToken, shortDate } from './api';
+import {
+  apiCall,
+  getAuthToken,
+  logoutSession,
+  naira,
+  restoreRememberedSession,
+  setAuthToken,
+  shortDate,
+} from './api';
 import {
   BankAccount,
   CeloStatus,
@@ -34,7 +42,11 @@ import {
   WalletBalance,
 } from './types';
 import { IncomingCallBanner } from './components/IncomingCallBanner';
-import { startIncomingRingtone, stopCallTones } from './utils/callRingtone';
+import {
+  initCallAudioUnlock,
+  startIncomingRingtone,
+  stopCallTones,
+} from './utils/callRingtone';
 import { AuthView } from './components/AuthView';
 import { LegalModal } from './components/LegalModal';
 import {
@@ -77,7 +89,7 @@ import {
   ReviewScreen,
 } from './components/FlowScreens';
 import { SetTransactionPinScreen } from './components/SetTransactionPinScreen';
-import { SegmentedRing } from './components/AjoLogo';
+import { AjoLogo, SegmentedRing } from './components/AjoLogo';
 import { OfflineIndicator, PWAInstallButton } from './components/PWABanners';
 import { AgentsSection } from './components/AgentsSection';
 
@@ -135,6 +147,7 @@ function txLabel(t: Transaction): string {
 export const App: React.FC = () => {
   const [dark, setDark] = useState(true);
   const [user, setUser] = useState<User | null>(null);
+  const [booting, setBooting] = useState(true);
   const [tab, setTab] = useState<TabName>('home');
   const [history, setHistory] = useState<TabName[]>([]);
   const [toast, setToast] = useState<{ text: string; bad?: boolean } | null>(
@@ -182,15 +195,47 @@ export const App: React.FC = () => {
   const userWsRef = useRef<WebSocket | null>(null);
   const activeCallCommunityIdRef = useRef<string | null>(null);
   const ringTimeoutRef = useRef<number | undefined>(undefined);
+  const dismissedRingsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    initCallAudioUnlock();
+  }, []);
 
   useEffect(() => {
     activeCallCommunityIdRef.current = activeCallCommunityId;
   }, [activeCallCommunityId]);
 
+  const triggerIncomingRing = useCallback((call: IncomingCallAlert) => {
+    if (!call?.communityId) return;
+    if (activeCallCommunityIdRef.current === call.communityId) return;
+    const key = `${call.communityId}:${call.startedAt || ''}`;
+    if (dismissedRingsRef.current.has(key)) return;
+
+    setIncomingCall((curr) => {
+      if (
+        curr &&
+        curr.communityId === call.communityId &&
+        curr.startedAt === call.startedAt
+      ) {
+        return curr;
+      }
+      startIncomingRingtone();
+      window.clearTimeout(ringTimeoutRef.current);
+      ringTimeoutRef.current = window.setTimeout(() => {
+        stopCallTones();
+        setIncomingCall((latest) =>
+          latest?.communityId === call.communityId ? null : latest,
+        );
+      }, 45_000);
+      return call;
+    });
+  }, []);
+
   useEffect(() => {
     if (!user?.id) {
       stopCallTones();
       window.clearTimeout(ringTimeoutRef.current);
+      dismissedRingsRef.current.clear();
       setIncomingCall(null);
       setPendingCallLaunch(null);
       setActiveCallCommunityId(null);
@@ -203,6 +248,23 @@ export const App: React.FC = () => {
     let cancelled = false;
     let heartbeat: number | undefined;
     let reconnectTimer: number | undefined;
+    let pollTimer: number | undefined;
+
+    const checkRingingFallback = async () => {
+      if (cancelled) return;
+      try {
+        const res = await apiCall<{ calls: IncomingCallAlert[] }>(
+          '/communities/calls/ringing',
+        );
+        if (cancelled) return;
+        const next = res?.calls?.[0];
+        if (next) {
+          triggerIncomingRing(next);
+        }
+      } catch {
+        // Ignore transient network errors during background poll
+      }
+    };
 
     const connectUserInbox = () => {
       if (cancelled) return;
@@ -235,18 +297,10 @@ export const App: React.FC = () => {
 
         if (msg.type === 'incoming-call' && msg.call?.communityId) {
           const call = msg.call as IncomingCallAlert;
-          if (activeCallCommunityIdRef.current === call.communityId) {
-            return;
-          }
-          setIncomingCall(call);
-          startIncomingRingtone();
-          window.clearTimeout(ringTimeoutRef.current);
-          ringTimeoutRef.current = window.setTimeout(() => {
-            stopCallTones();
-            setIncomingCall((curr) =>
-              curr?.communityId === call.communityId ? null : curr,
-            );
-          }, 45_000);
+          const key = `${call.communityId}:${call.startedAt || ''}`;
+          // Allow explicit re-ring from caller unless user declined on server (gateway filters declined users)
+          dismissedRingsRef.current.delete(key);
+          triggerIncomingRing(call);
         } else if (
           (msg.type === 'call-ended' || msg.type === 'call-dismissed') &&
           typeof msg.communityId === 'string'
@@ -274,11 +328,16 @@ export const App: React.FC = () => {
     };
 
     connectUserInbox();
+    void checkRingingFallback();
+    pollTimer = window.setInterval(() => {
+      void checkRingingFallback();
+    }, 8_000);
 
     return () => {
       cancelled = true;
       window.clearInterval(heartbeat);
       window.clearTimeout(reconnectTimer);
+      window.clearInterval(pollTimer);
       window.clearTimeout(ringTimeoutRef.current);
       stopCallTones();
       if (userWsRef.current) {
@@ -286,11 +345,12 @@ export const App: React.FC = () => {
         userWsRef.current = null;
       }
     };
-  }, [user?.id]);
+  }, [user?.id, triggerIncomingRing]);
 
   const handleAcceptIncomingCall = (mode: 'video' | 'audio') => {
     if (!incomingCall) return;
     const call = incomingCall;
+    dismissedRingsRef.current.add(`${call.communityId}:${call.startedAt || ''}`);
     stopCallTones();
     window.clearTimeout(ringTimeoutRef.current);
     setIncomingCall(null);
@@ -306,6 +366,9 @@ export const App: React.FC = () => {
   const handleDeclineIncomingCall = () => {
     if (!incomingCall) return;
     const targetCommunityId = incomingCall.communityId;
+    dismissedRingsRef.current.add(
+      `${targetCommunityId}:${incomingCall.startedAt || ''}`,
+    );
     stopCallTones();
     window.clearTimeout(ringTimeoutRef.current);
     setIncomingCall(null);
@@ -446,7 +509,25 @@ export const App: React.FC = () => {
     }
   };
 
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const saved = await restoreRememberedSession();
+        if (!active || !saved) return;
+        setAuthToken(saved.accessToken);
+        await handleAuthSuccess(saved.user);
+      } finally {
+        if (active) setBooting(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const handleLogout = () => {
+    void logoutSession();
     setAuthToken(null);
     setUser(null);
     setShowSetTxPin(false);
@@ -589,7 +670,13 @@ export const App: React.FC = () => {
         />
       )}
 
-      {!user ? (
+      {booting ? (
+        <div className="min-h-screen flex flex-col items-center justify-center gap-3.5 px-4">
+          <AjoLogo size={64} />
+          <div className="font-display text-base font-bold">AJO ComFi</div>
+          <p className="text-xs text-[var(--c-muted)]">Checking saved session...</p>
+        </div>
+      ) : !user ? (
         <AuthView
           dark={dark}
           onToggleTheme={() => setDark((d) => !d)}

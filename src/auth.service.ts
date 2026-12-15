@@ -521,6 +521,30 @@ export class AuthService implements OnModuleInit {
     };
   }
 
+  signRememberToken(userId: string): string {
+    return this.jwt.sign({ sub: userId, kind: 'remember' }, { expiresIn: '30d' });
+  }
+
+  async restoreRememberedSession(token: string) {
+    let payload: { sub?: string; kind?: string };
+    try {
+      payload = this.jwt.verify<{ sub?: string; kind?: string }>(token);
+    } catch {
+      throw new UnauthorizedException('Saved session expired');
+    }
+    if (!payload?.sub || payload.kind !== 'remember') {
+      throw new UnauthorizedException('Invalid saved session');
+    }
+    const user = await this.prisma.user.findUnique({ where: { id: payload.sub } });
+    if (!user || user.status !== 'ACTIVE') {
+      throw new UnauthorizedException('Account is not active');
+    }
+    return {
+      ...this.sign(user.id),
+      user: this.safeUser(user),
+    };
+  }
+
   private sign(userId: string) {
     return {
       accessToken: this.jwt.sign({ sub: userId }),

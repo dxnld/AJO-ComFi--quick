@@ -41,6 +41,7 @@ export const AuthView: React.FC<Props> = ({
   const [otpVerified, setOtpVerified] = useState(false);
   const [resendSec, setResendSec] = useState(0);
   const [pin, setPin] = useState('');
+  const [rememberMe, setRememberMe] = useState(true);
   const [showPin, setShowPin] = useState(false);
   const [busy, setBusy] = useState(false);
   const otpRefs = useRef<(HTMLInputElement | null)[]>([]);
@@ -154,8 +155,8 @@ export const AuthView: React.FC<Props> = ({
           method: 'POST',
           body: JSON.stringify(
             cleanId.includes('@')
-              ? { email: cleanId, pin }
-              : { username: cleanId, pin },
+              ? { email: cleanId, pin, rememberMe }
+              : { username: cleanId, pin, rememberMe },
           ),
         },
       );
@@ -350,6 +351,24 @@ export const AuthView: React.FC<Props> = ({
                 </button>
               </div>
             </div>
+
+            <label className="flex items-center justify-between gap-3 py-1 cursor-pointer select-none min-h-[44px]">
+              <span className="flex items-center gap-2.5">
+                <input
+                  type="checkbox"
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                  data-testid="remember-me-checkbox"
+                  className="w-4 h-4 rounded border-[var(--c-border)] accent-[var(--c-accent)] cursor-pointer"
+                />
+                <span className="text-xs font-medium text-[var(--c-text)]">
+                  Remember me
+                </span>
+              </span>
+              <span className="text-[11px] text-[var(--c-muted)]">
+                Stay signed in on this device
+              </span>
+            </label>
 
             <button
               type="submit"

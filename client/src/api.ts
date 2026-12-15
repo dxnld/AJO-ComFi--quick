@@ -8,12 +8,53 @@ export function getAuthToken(): string | null {
   return authToken;
 }
 
+export async function restoreRememberedSession(): Promise<{
+  accessToken: string;
+  user: any;
+} | null> {
+  try {
+    const res = await fetch('/auth/session', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'AjoComFi',
+      },
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (data?.authenticated === false) return null;
+    if (data?.accessToken && data?.user?.id) {
+      return data;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function logoutSession(): Promise<void> {
+  try {
+    await fetch('/auth/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'AjoComFi',
+      },
+    });
+  } catch {
+    // Ignore network error while clearing local session state
+  }
+}
+
 export async function apiCall<T = any>(
   path: string,
   opts: RequestInit = {},
 ): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    'X-Requested-With': 'AjoComFi',
     ...((opts.headers as Record<string, string>) || {}),
   };
   if (authToken) {
@@ -21,6 +62,7 @@ export async function apiCall<T = any>(
   }
 
   const res = await fetch(path, {
+    credentials: 'same-origin',
     ...opts,
     headers,
   });

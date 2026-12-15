@@ -445,6 +445,10 @@ export class VideoCallGateway implements OnModuleDestroy {
         this.relayWebRtcSignal(ctx, msg);
         break;
       }
+      case 'ring-circle': {
+        await this.handleRingCircle(ctx);
+        break;
+      }
       default:
         break;
     }
@@ -589,9 +593,57 @@ export class VideoCallGateway implements OnModuleDestroy {
     }
   }
 
-  private async pushActiveRingingCallsToUser(ws: WebSocket, userId: string) {
+  private async handleRingCircle(ctx: SocketContext) {
+    if (!ctx.userId || !ctx.communityId) return;
+    if (!this.rooms.isParticipantSocket(ctx.communityId, ctx.userId, ctx.socketId)) {
+      return;
+    }
+    const meta = this.rooms.getRoomMeta(ctx.communityId);
+    if (!meta) return;
+
+    const community = await this.prisma.community.findUnique({
+      where: { id: ctx.communityId },
+      select: {
+        id: true,
+        name: true,
+        ownerId: true,
+        status: true,
+        members: { select: { userId: true } },
+      },
+    });
+    if (!community || community.status === 'CANCELLED' || community.status === 'ARCHIVED') {
+      return;
+    }
+
+    const recipientIds = new Set<string>([
+      community.ownerId,
+      ...community.members.map((m) => m.userId),
+    ]);
+    recipientIds.delete(ctx.userId);
+
+    const callPayload = {
+      type: 'incoming-call',
+      call: {
+        communityId: community.id,
+        communityName: community.name,
+        callerUserId: meta.initiator.userId,
+        callerUsername: meta.initiator.username,
+        callerDisplayName: meta.initiator.displayName,
+        callType: meta.callType,
+        startedAt: meta.startedAt,
+      },
+    };
+
+    for (const recipientId of recipientIds) {
+      if (this.rooms.hasDeclined(community.id, recipientId)) continue;
+      if (this.rooms.getSocketId(community.id, recipientId)) continue;
+      this.sendToUserSockets(recipientId, callPayload);
+    }
+  }
+
+  async getActiveRingingCallsForUser(userId: string) {
     const activeIds = this.rooms.listActiveCommunityIds();
-    if (activeIds.length === 0) return;
+    if (activeIds.length === 0) return [];
 
     const ringingMeta = activeIds
       .map((cid) => this.rooms.getRoomMeta(cid))
@@ -601,10 +653,10 @@ export class VideoCallGateway implements OnModuleDestroy {
         if (meta.initiator.userId === userId) return false;
         if (this.rooms.hasDeclined(meta.communityId, userId)) return false;
         const ageMs = Date.now() - Date.parse(meta.startedAt);
-        return !Number.isNaN(ageMs) && ageMs < 60_000;
+        return !Number.isNaN(ageMs) && ageMs < 120_000;
       });
 
-    if (ringingMeta.length === 0) return;
+    if (ringingMeta.length === 0) return [];
 
     const communities = await this.prisma.community.findMany({
       where: {
@@ -616,12 +668,11 @@ export class VideoCallGateway implements OnModuleDestroy {
     });
 
     const nameById = new Map(communities.map((c) => [c.id, c.name]));
-    for (const meta of ringingMeta) {
-      const name = nameById.get(meta.communityId);
-      if (!name) continue;
-      this.sendJson(ws, {
-        type: 'incoming-call',
-        call: {
+    return ringingMeta
+      .map((meta) => {
+        const name = nameById.get(meta.communityId);
+        if (!name) return null;
+        return {
           communityId: meta.communityId,
           communityName: name,
           callerUserId: meta.initiator.userId,
@@ -629,7 +680,17 @@ export class VideoCallGateway implements OnModuleDestroy {
           callerDisplayName: meta.initiator.displayName,
           callType: meta.callType,
           startedAt: meta.startedAt,
-        },
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+  }
+
+  private async pushActiveRingingCallsToUser(ws: WebSocket, userId: string) {
+    const calls = await this.getActiveRingingCallsForUser(userId);
+    for (const call of calls) {
+      this.sendJson(ws, {
+        type: 'incoming-call',
+        call,
       });
     }
   }

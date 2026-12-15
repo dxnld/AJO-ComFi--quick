@@ -919,6 +919,12 @@ export const CircleVideoCallModal: React.FC<CircleVideoCallModalProps> = ({
     onCloseRef.current();
   };
 
+  const ringCircleMembers = () => {
+    sendSignal({ type: 'ring-circle' });
+    startOutgoingRingback();
+    onNotifyRef.current(`Ringing members in ${communityName} again`);
+  };
+
   const localParticipant: CallParticipant = useMemo(() => {
     const fromRoom = room.participants.find((p) => p.userId === user.id);
     if (fromRoom) {
@@ -1088,17 +1094,28 @@ export const CircleVideoCallModal: React.FC<CircleVideoCallModalProps> = ({
         {remoteParticipants.length === 0 && (
           <div
             data-testid="call-ringing-status"
-            className="mt-3 surface-muted rounded-xl px-3.5 py-2.5 text-center text-[11px] text-[var(--c-muted)] flex items-center justify-center gap-2"
+            className="mt-3 surface-muted rounded-xl px-3.5 py-2.5 text-[11px] text-[var(--c-muted)] flex flex-wrap items-center justify-between gap-2"
           >
-            <span className="relative flex h-2 w-2 shrink-0">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-              <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-400" />
-            </span>
-            <span>
-              {ringNotice
-                ? `${ringNotice} · Still ringing ${communityName}...`
-                : `Ringing members in ${communityName}...`}
-            </span>
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="relative flex h-2 w-2 shrink-0">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-400" />
+              </span>
+              <span className="truncate">
+                {ringNotice
+                  ? `${ringNotice} · Still ringing ${communityName}...`
+                  : `Ringing members in ${communityName}...`}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={ringCircleMembers}
+              data-testid="ring-members-btn"
+              className="min-h-[30px] px-2.5 rounded-lg surface-card hover:bg-[var(--c-surface-2)] text-[var(--c-text)] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <Phone className="w-3 h-3 text-emerald-400" />
+              <span>Ring again</span>
+            </button>
           </div>
         )}
       </div>

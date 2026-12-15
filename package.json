@@ -11,7 +11,7 @@
     "build": "prisma generate && npm run build:frontend && nest build",
     "start": "node dist/main.js",
     "postinstall": "prisma generate",
-    "test": "npm run build:backend && node --test dist/celo/usdc-conversion.test.js dist/celo/deposit-scanner.test.js dist/celo/erc8004-and-attribution.test.js dist/celo/celo-withdraw-guards.test.js dist/auth/otp-errors.test.js dist/auth/pin-policy.test.js dist/wallet/paystack.utils.test.js dist/kyc/limits.test.js dist/auth/demo-login.test.js dist/bee-agents/bee-agent.rules.test.js dist/bee-agents/bee-agents.service.test.js dist/communities/community-lifecycle.rules.test.js dist/video-calls/video-call-rooms.test.js",
+    "test": "npm run build:backend && node --test dist/celo/usdc-conversion.test.js dist/celo/deposit-scanner.test.js dist/celo/erc8004-and-attribution.test.js dist/celo/celo-withdraw-guards.test.js dist/auth/otp-errors.test.js dist/auth/pin-policy.test.js dist/auth/remember-cookie.test.js dist/wallet/paystack.utils.test.js dist/kyc/limits.test.js dist/auth/demo-login.test.js dist/bee-agents/bee-agent.rules.test.js dist/bee-agents/bee-agents.service.test.js dist/communities/community-lifecycle.rules.test.js dist/video-calls/video-call-rooms.test.js",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:studio": "prisma studio"
