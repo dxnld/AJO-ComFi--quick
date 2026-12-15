@@ -45,7 +45,7 @@ import {
   CeloPage,
   UsdcConvertPage,
   UsdcReceivePage,
-  formatUsdc,
+  formatCrypto,
 } from './components/CeloPage';
 import {
   CircleDetailView,
@@ -104,10 +104,24 @@ function txLabel(t: Transaction): string {
       : 'Converted USDC to Naira';
   }
   if (t.type === 'DEPOSIT') {
-    if (m.rail === 'CELO_USDC') return 'USDC received (Celo)';
+    if (
+      m.rail === 'CELO_USDC' ||
+      m.rail === 'EVM_USDC' ||
+      m.rail === 'CELO_USDT' ||
+      m.rail === 'CELO_CUSD'
+    ) {
+      const sym = m.asset || 'USDC';
+      const net = m.shortNetwork || m.network || 'Celo';
+      return `${sym} received (${net})`;
+    }
     return m.rail === 'CELO_CNGN' ? 'cNGN deposit (Celo)' : 'Added money';
   }
   if (t.type === 'WITHDRAWAL') {
+    if (m.rail === 'CRYPTO_WITHDRAW') {
+      const sym = m.asset || 'USDC';
+      const net = m.shortNetwork || m.network || 'Crypto';
+      return `${sym} withdrawal (${net})`;
+    }
     if (m.rail === 'CELO_CNGN') return 'cNGN withdrawal (Celo)';
     return m.bankName ? `Withdrawal to ${m.bankName}` : 'Bank withdrawal';
   }
@@ -712,9 +726,15 @@ export const App: React.FC = () => {
                   ) : (
                     <div className="surface-card rounded-2xl divide-y divide-[var(--c-border)]">
                       {transactions.slice(0, 4).map((t) => {
-                        const usdcDep =
-                          t.type === 'DEPOSIT' &&
-                          t.metadata?.rail === 'CELO_USDC';
+                        const isCryptoTx =
+                          (t.type === 'DEPOSIT' &&
+                            (t.metadata?.rail === 'CELO_USDC' ||
+                              t.metadata?.rail === 'EVM_USDC' ||
+                              t.metadata?.rail === 'CELO_USDT' ||
+                              t.metadata?.rail === 'CELO_CUSD')) ||
+                          (t.type === 'WITHDRAWAL' &&
+                            t.metadata?.rail === 'CRYPTO_WITHDRAW');
+                        const cryptoSym = t.metadata?.asset || 'USDC';
                         const incoming =
                           t.type === 'DEPOSIT' ||
                           t.type === 'PAYOUT' ||
@@ -728,9 +748,9 @@ export const App: React.FC = () => {
                             onClick={() =>
                               openReceipt({
                                 title: txLabel(t),
-                                amount: usdcDep ? 0 : Number(t.amount),
-                                amountDisplay: usdcDep
-                                  ? formatUsdc(t.amount)
+                                amount: isCryptoTx ? 0 : Number(t.amount),
+                                amountDisplay: isCryptoTx
+                                  ? formatCrypto(t.amount, cryptoSym)
                                   : undefined,
                                 reference: t.reference,
                                 status: t.status,
@@ -761,8 +781,8 @@ export const App: React.FC = () => {
                             </div>
                             <span className="num text-sm font-bold shrink-0">
                               {incoming ? '+' : '-'}
-                              {usdcDep
-                                ? formatUsdc(t.amount)
+                              {isCryptoTx
+                                ? formatCrypto(t.amount, cryptoSym)
                                 : naira(t.amount)}
                             </span>
                           </button>

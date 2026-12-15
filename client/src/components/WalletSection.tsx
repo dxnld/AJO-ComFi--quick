@@ -38,8 +38,9 @@ import {
 import {
   CeloAgentPanel,
   CeloDepositPanel,
-  CeloWithdrawPanel,
+  CryptoWithdrawPanel,
   UsdcReceivePanel,
+  formatCrypto,
   formatUsdc,
 } from './CeloPage';
 
@@ -51,6 +52,10 @@ function isUsdcDepositTx(t: Transaction): boolean {
       t.metadata?.rail === 'CELO_USDT' ||
       t.metadata?.rail === 'CELO_CUSD')
   );
+}
+
+function isCryptoWithdrawTx(t: Transaction): boolean {
+  return t.type === 'WITHDRAWAL' && t.metadata?.rail === 'CRYPTO_WITHDRAW';
 }
 
 function txTitle(t: Transaction): string {
@@ -81,6 +86,11 @@ function txTitle(t: Transaction): string {
     return m.rail === 'CELO_CNGN' ? 'cNGN deposit (Celo)' : 'Added money';
   }
   if (t.type === 'WITHDRAWAL') {
+    if (m.rail === 'CRYPTO_WITHDRAW') {
+      const sym = m.asset || 'USDC';
+      const net = m.shortNetwork || m.network || 'Crypto';
+      return `${sym} withdrawal (${net})`;
+    }
     if (m.rail === 'CELO_CNGN') return 'cNGN withdrawal (Celo)';
     return m.bankName ? `Withdrawal to ${m.bankName}` : 'Bank withdrawal';
   }
@@ -89,12 +99,14 @@ function txTitle(t: Transaction): string {
 
 function receiptFromTx(t: Transaction): ReceiptData {
   const usdcDep = isUsdcDepositTx(t);
+  const cryptoWd = isCryptoWithdrawTx(t);
+  const cryptoTx = usdcDep || cryptoWd;
   const sym = t.metadata?.asset || 'USDC';
   const net = t.metadata?.network || 'Celo Mainnet';
   return {
     title: txTitle(t),
-    amount: usdcDep ? 0 : Number(t.amount || 0),
-    amountDisplay: usdcDep ? `${Number(t.amount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 })} ${sym}` : undefined,
+    amount: cryptoTx ? 0 : Number(t.amount || 0),
+    amountDisplay: cryptoTx ? formatCrypto(t.amount, sym) : undefined,
     reference: t.reference,
     status: t.status,
     date: shortDate(t.createdAt),
@@ -108,6 +120,17 @@ function receiptFromTx(t: Transaction): ReceiptData {
         ? [
             { label: 'Asset', value: `${sym} on ${net}` },
             { label: 'Credited to USDC balance', value: formatUsdc(t.amount) },
+          ]
+        : []),
+      ...(cryptoWd
+        ? [
+            { label: 'Asset', value: `${sym} on ${net}` },
+            ...(t.metadata?.toAddress
+              ? [{ label: 'Destination', value: String(t.metadata.toAddress) }]
+              : []),
+            ...(t.metadata?.txHash
+              ? [{ label: 'Tx hash', value: String(t.metadata.txHash) }]
+              : []),
           ]
         : []),
       ...(t.type === 'USDC_CONVERSION' && t.metadata?.amountUsdc
@@ -184,7 +207,7 @@ export const WalletSection: React.FC<{
   const spent = transactions
     .filter(
       (t) =>
-        t.type === 'WITHDRAWAL' ||
+        (t.type === 'WITHDRAWAL' && !isCryptoWithdrawTx(t)) ||
         t.type === 'CONTRIBUTION' ||
         t.type === 'TRANSFER_OUT' ||
         (t.type === 'USDC_CONVERSION' && t.metadata?.rail === 'NGN_TO_USDC'),
@@ -328,7 +351,8 @@ export const WalletSection: React.FC<{
         ) : (
           <div className="surface-card rounded-2xl divide-y divide-[var(--c-border)]">
             {transactions.slice(0, 3).map((t) => {
-              const usdcDep = isUsdcDepositTx(t);
+              const cryptoTx = isUsdcDepositTx(t) || isCryptoWithdrawTx(t);
+              const sym = t.metadata?.asset || 'USDC';
               const incoming =
                 t.type === 'DEPOSIT' ||
                 t.type === 'PAYOUT' ||
@@ -365,7 +389,7 @@ export const WalletSection: React.FC<{
                   <div className="text-right shrink-0">
                     <div className="num text-sm font-bold">
                       {incoming ? '+' : '-'}
-                      {usdcDep ? formatUsdc(t.amount) : naira(t.amount)}
+                      {cryptoTx ? formatCrypto(t.amount, sym) : naira(t.amount)}
                     </div>
                     <div
                       className={`text-[11px] font-medium ${
@@ -919,7 +943,7 @@ export const WithdrawPage: React.FC<{
   onReviewThenPin,
   onNotify,
 }) => {
-  const [method, setMethod] = useState<'bank' | 'celo'>('bank');
+  const [method, setMethod] = useState<'bank' | 'crypto'>('bank');
   const [amount, setAmount] = useState('');
 
   const numAmount = Number(amount || 0);
@@ -986,8 +1010,8 @@ export const WithdrawPage: React.FC<{
         <div>
           <h1 className="font-display text-lg font-bold">Withdraw</h1>
           <p className="text-xs text-[var(--c-muted)]">
-            {method === 'celo'
-              ? `Send cNGN to a 0x wallet on ${celoStatus?.network || 'Celo Mainnet'}`
+            {method === 'crypto'
+              ? 'Send USDC, USDT, or cUSD directly on Base, Arbitrum, Polygon, Optimism, or Celo'
               : 'Money goes only to your own bank account'}
           </p>
         </div>
@@ -1009,24 +1033,25 @@ export const WithdrawPage: React.FC<{
           </button>
           <button
             type="button"
-            onClick={() => setMethod('celo')}
+            onClick={() => setMethod('crypto')}
             className={`min-h-[40px] rounded-xl px-3 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
-              method === 'celo'
+              method === 'crypto'
                 ? 'btn-lilac'
                 : 'text-[var(--c-muted)] hover:text-[var(--c-text)]'
             }`}
           >
             <Coins className="w-3.5 h-3.5" />
-            Celo cNGN
+            Crypto
           </button>
         </div>
       )}
 
-      {method === 'celo' && celoStatus?.enabled ? (
-        <CeloWithdrawPanel
+      {method === 'crypto' && celoStatus?.enabled ? (
+        <CryptoWithdrawPanel
           celoStatus={celoStatus}
           wallet={wallet}
           backTab="withdraw"
+          onNavigate={onNavigate}
           onRefresh={onRefresh}
           onReviewThenPin={onReviewThenPin}
           onNotify={onNotify}
@@ -1502,7 +1527,8 @@ export const TransactionsPage: React.FC<{
       ) : (
         <div className="surface-card rounded-2xl divide-y divide-[var(--c-border)]">
           {filtered.map((t) => {
-            const usdcDep = isUsdcDepositTx(t);
+            const cryptoTx = isUsdcDepositTx(t) || isCryptoWithdrawTx(t);
+            const sym = t.metadata?.asset || 'USDC';
             const incoming =
               t.type === 'DEPOSIT' ||
               t.type === 'PAYOUT' ||
@@ -1547,7 +1573,7 @@ export const TransactionsPage: React.FC<{
                   </div>
                   <div className="num text-sm font-bold shrink-0">
                     {incoming ? '+' : '-'}
-                    {usdcDep ? formatUsdc(t.amount) : naira(t.amount)}
+                    {cryptoTx ? formatCrypto(t.amount, sym) : naira(t.amount)}
                   </div>
                 </button>
 

@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Post, Query, Req, UseGuards } from '@nestjs/common';
-import { IsIn, IsNumber, IsString, Max, Min } from 'class-validator';
+import { IsIn, IsNumber, IsOptional, IsString, Max, Min } from 'class-validator';
 import { JwtAuthGuard } from '../auth/jwt.guard';
 import { PinGuard } from '../pin.guard';
 import { CeloAgentService } from './agent.service';
@@ -14,6 +14,20 @@ class CeloWithdrawDto {
   @Min(500)
   @Max(50000)
   amount!: number;
+}
+
+class CryptoWithdrawDto {
+  @IsString()
+  toAddress!: string;
+
+  @IsNumber()
+  @Min(0.5)
+  @Max(100000)
+  amount!: number;
+
+  @IsOptional()
+  @IsString()
+  routeId?: string;
 }
 
 class FxQuoteDto {
@@ -148,5 +162,16 @@ export class CeloController {
   @Post('withdraw')
   withdraw(@Body() d: CeloWithdrawDto, @Req() req: any) {
     return this.celo.withdraw(req.user.sub, d.toAddress, d.amount);
+  }
+
+  @UseGuards(JwtAuthGuard, PinGuard)
+  @Post('crypto/withdraw')
+  withdrawCrypto(@Body() d: CryptoWithdrawDto, @Req() req: any) {
+    return this.celo.withdrawCrypto(
+      req.user.sub,
+      d.toAddress,
+      d.amount,
+      d.routeId,
+    );
   }
 }

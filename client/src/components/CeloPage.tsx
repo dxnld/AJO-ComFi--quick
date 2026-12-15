@@ -31,11 +31,116 @@ import {
 } from '../types';
 
 export function formatUsdc(v: number | undefined | null): string {
+  return formatCrypto(v, 'USDC');
+}
+
+export function formatCrypto(
+  v: number | undefined | null,
+  symbol = 'USDC',
+): string {
   const n = Number(v || 0);
   return `${n.toLocaleString('en-US', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 6,
-  })} USDC`;
+  })} ${symbol}`;
+}
+
+function getCryptoRoutes(celoStatus: CeloStatus | null): EvmDepositRouteInfo[] {
+  if (celoStatus?.routes?.length) return celoStatus.routes;
+  return [
+    {
+      id: 'base_usdc',
+      cursorId: 'base_usdc',
+      chainId: 8453,
+      network: 'Base',
+      shortNetwork: 'Base',
+      symbol: 'USDC',
+      assetCode: 'BASE_USDC',
+      tokenAddress: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+      decimals: 6,
+      explorerUrl: 'https://basescan.org',
+      channels: ['Bybit', 'Coinbase', 'Wallet'],
+    },
+    {
+      id: 'arbitrum_usdc',
+      cursorId: 'arbitrum_usdc',
+      chainId: 42161,
+      network: 'Arbitrum One',
+      shortNetwork: 'Arbitrum',
+      symbol: 'USDC',
+      assetCode: 'ARB_USDC',
+      tokenAddress: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831',
+      decimals: 6,
+      explorerUrl: 'https://arbiscan.io',
+      channels: ['Bybit', 'Wallet'],
+    },
+    {
+      id: 'polygon_usdc',
+      cursorId: 'polygon_usdc',
+      chainId: 137,
+      network: 'Polygon PoS',
+      shortNetwork: 'Polygon',
+      symbol: 'USDC',
+      assetCode: 'POLY_USDC',
+      tokenAddress: '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359',
+      decimals: 6,
+      explorerUrl: 'https://polygonscan.com',
+      channels: ['Bybit', 'Wallet'],
+    },
+    {
+      id: 'optimism_usdc',
+      cursorId: 'optimism_usdc',
+      chainId: 10,
+      network: 'Optimism',
+      shortNetwork: 'Optimism',
+      symbol: 'USDC',
+      assetCode: 'OP_USDC',
+      tokenAddress: '0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85',
+      decimals: 6,
+      explorerUrl: 'https://optimistic.etherscan.io',
+      channels: ['Bybit', 'Wallet'],
+    },
+    {
+      id: 'celo_usdc',
+      cursorId: 'usdc',
+      chainId: 42220,
+      network: 'Celo Mainnet',
+      shortNetwork: 'Celo',
+      symbol: 'USDC',
+      assetCode: 'USDC',
+      tokenAddress:
+        celoStatus?.usdcAddress || '0xcebA9300f2b948710d2653dD7B07f33A8B32118C',
+      decimals: 6,
+      explorerUrl: 'https://celoscan.io',
+      channels: ['MiniPay', 'Valora', 'Wallet'],
+    },
+    {
+      id: 'celo_usdt',
+      cursorId: 'celo_usdt',
+      chainId: 42220,
+      network: 'Celo Mainnet',
+      shortNetwork: 'Celo',
+      symbol: 'USDT',
+      assetCode: 'CELO_USDT',
+      tokenAddress: '0x48065fbBE25f71C9282ddf5e1cD6D6A887483D5e',
+      decimals: 6,
+      explorerUrl: 'https://celoscan.io',
+      channels: ['MiniPay', 'Valora', 'Wallet'],
+    },
+    {
+      id: 'celo_cusd',
+      cursorId: 'celo_cusd',
+      chainId: 42220,
+      network: 'Celo Mainnet',
+      shortNetwork: 'Celo',
+      symbol: 'cUSD',
+      assetCode: 'CELO_CUSD',
+      tokenAddress: '0x765DE816845861e75A25fCA122bb6898B8B1282a',
+      decimals: 18,
+      explorerUrl: 'https://celoscan.io',
+      channels: ['MiniPay', 'Valora', 'Wallet'],
+    },
+  ];
 }
 
 function getExplorerBase(celoStatus: CeloStatus | null): string {
@@ -368,10 +473,11 @@ export const CeloDepositPanel: React.FC<{
   );
 };
 
-export const CeloWithdrawPanel: React.FC<{
+export const CryptoWithdrawPanel: React.FC<{
   celoStatus: CeloStatus;
   wallet?: WalletBalance;
   backTab?: TabName;
+  onNavigate?: (tab: TabName) => void;
   onRefresh: () => Promise<void>;
   onReviewThenPin: (data: ReviewData) => void;
   onNotify: (msg: string, bad?: boolean) => void;
@@ -379,18 +485,28 @@ export const CeloWithdrawPanel: React.FC<{
   celoStatus,
   wallet,
   backTab = 'withdraw',
+  onNavigate,
   onRefresh,
   onReviewThenPin,
   onNotify,
 }) => {
+  const routes = getCryptoRoutes(celoStatus);
+  const [selectedRouteId, setSelectedRouteId] = useState<string>(
+    routes[0]?.id || 'base_usdc',
+  );
+  const selectedRoute =
+    routes.find((r) => r.id === selectedRouteId) || routes[0];
+
   const [toAddress, setToAddress] = useState('');
   const [amount, setAmount] = useState('');
   const [withdrawals, setWithdrawals] = useState<CeloTransferItem[]>([]);
   const [fxRate, setFxRate] = useState<TextileRateInfo | null>(null);
 
   const explorerBase = getExplorerBase(celoStatus);
-  const minW = celoStatus.minWithdraw ?? 500;
-  const maxW = celoStatus.maxWithdraw ?? 50000;
+  const minCrypto = celoStatus.minCryptoWithdraw ?? 0.5;
+  const maxCrypto = celoStatus.maxCryptoWithdraw ?? 100000;
+  const heldUsdc = Number(wallet?.usdcBalance || 0);
+  const heldNaira = Number(wallet?.available || 0);
 
   useEffect(() => {
     if (!celoStatus.enabled) return;
@@ -401,7 +517,7 @@ export const CeloWithdrawPanel: React.FC<{
       .then((list) =>
         setWithdrawals(
           Array.isArray(list)
-            ? list.filter((t) => t.direction === 'WITHDRAWAL' && t.asset !== 'USDC')
+            ? list.filter((t) => t.direction === 'WITHDRAWAL' && t.asset !== 'CNGN')
             : [],
         ),
       )
@@ -409,59 +525,69 @@ export const CeloWithdrawPanel: React.FC<{
   }, [celoStatus.enabled]);
 
   const numericAmount = Number(amount || 0);
-  const usdtApprox =
+  const ngnApprox =
     fxRate?.ngnPerUsdt && numericAmount > 0
-      ? (numericAmount / fxRate.ngnPerUsdt).toFixed(2)
+      ? numericAmount * fxRate.ngnPerUsdt
       : null;
 
   const handleWithdraw = (e: React.FormEvent) => {
     e.preventDefault();
     if (!celoStatus.withdrawConfigured) {
       return onNotify(
-        'cNGN payout signer is not configured on the server yet',
+        'Live crypto payouts await payout wallet configuration on the server.',
         true,
       );
     }
-    const cleanAddr = toAddress.trim();
-    const num = Number(amount);
-    if (!/^0x[a-fA-F0-9]{40}$/.test(cleanAddr)) {
-      return onNotify('Enter a valid 0x Celo address', true);
+    if (!selectedRoute) {
+      return onNotify('Select a crypto network and asset', true);
     }
-    if (!(num >= minW && num <= maxW)) {
+    const cleanAddr = toAddress.trim();
+    const num = Number(Number(amount).toFixed(6));
+    if (!/^0x[a-fA-F0-9]{40}$/.test(cleanAddr)) {
+      return onNotify('Enter a valid 0x wallet address', true);
+    }
+    if (!(num >= minCrypto && num <= maxCrypto)) {
       return onNotify(
-        `Amount must be between ${naira(minW)} and ${naira(maxW)}`,
+        `Amount must be between ${minCrypto} and ${maxCrypto.toLocaleString('en-US')} ${selectedRoute.symbol}`,
+        true,
+      );
+    }
+    if (wallet && num > heldUsdc) {
+      return onNotify(
+        `Insufficient USDC balance (available: ${formatUsdc(heldUsdc)})`,
         true,
       );
     }
 
+    const formattedCrypto = formatCrypto(num, selectedRoute.symbol);
     const shortAddr = `${cleanAddr.slice(0, 6)}...${cleanAddr.slice(-4)}`;
     onReviewThenPin({
-      screenTitle: 'Review cNGN withdrawal',
-      summaryVerb: 'Sending cNGN',
-      summaryTarget: `to ${shortAddr}`,
-      title: `Withdraw ${naira(num)} as cNGN`,
-      subtitle: `${celoStatus.network} · ${shortAddr}`,
+      screenTitle: 'Review crypto withdrawal',
+      summaryVerb: `Sending ${selectedRoute.symbol}`,
+      summaryTarget: `${selectedRoute.shortNetwork} · ${shortAddr}`,
+      title: `Withdraw ${formattedCrypto}`,
+      subtitle: `${selectedRoute.network} · ${shortAddr}`,
       amount: num,
+      amountDisplay: formattedCrypto,
       rows: [
+        { label: 'Asset', value: selectedRoute.symbol },
         {
           label: 'Network',
-          value: `${celoStatus.network} (${celoStatus.chainId})`,
+          value: `${selectedRoute.network} (Chain ${selectedRoute.chainId})`,
         },
         { label: 'Destination', value: shortAddr },
-        { label: 'Token', value: 'cNGN (1:1 Naira)' },
-        ...(usdtApprox
-          ? [{ label: 'Textile FX value', value: `≈ ${usdtApprox} USD₮` }]
-          : []),
         { label: 'Fee', value: '₦0' },
+        { label: 'You receive', value: formattedCrypto },
       ],
       back: backTab,
-      pinLabel: `to send ${naira(num)} cNGN`,
+      pinLabel: `to send ${formattedCrypto} on ${selectedRoute.shortNetwork}`,
       exec: async (pin) => {
-        const res = await apiCall('/celo/withdraw', {
+        const res = await apiCall('/celo/crypto/withdraw', {
           method: 'POST',
           body: JSON.stringify({
             toAddress: cleanAddr,
             amount: num,
+            routeId: selectedRoute.id,
             pin,
           }),
         });
@@ -471,7 +597,7 @@ export const CeloWithdrawPanel: React.FC<{
             setWithdrawals(
               Array.isArray(list)
                 ? list.filter(
-                    (t) => t.direction === 'WITHDRAWAL' && t.asset !== 'USDC',
+                    (t) => t.direction === 'WITHDRAWAL' && t.asset !== 'CNGN',
                   )
                 : [],
             ),
@@ -479,15 +605,23 @@ export const CeloWithdrawPanel: React.FC<{
           .catch(() => {});
         setToAddress('');
         setAmount('');
+        const sentCrypto = formatCrypto(
+          Number(res.amount || num),
+          res.symbol || selectedRoute.symbol,
+        );
         return {
-          title: 'cNGN withdrawal sent',
-          amount: num,
+          title: `${res.symbol || selectedRoute.symbol} withdrawal sent`,
+          amount: 0,
+          amountDisplay: sentCrypto,
           reference: res.reference,
-          status: res.status,
+          status: res.status || 'COMPLETED',
           fee: '₦0',
           details: [
-            { label: 'Network', value: celoStatus.network },
-            { label: 'Destination', value: res.toAddress },
+            {
+              label: 'Network',
+              value: res.network || selectedRoute.network,
+            },
+            { label: 'Destination', value: res.toAddress || cleanAddr },
             { label: 'Tx hash', value: res.txHash || 'Submitted' },
           ],
           back: 'wallet',
@@ -498,69 +632,231 @@ export const CeloWithdrawPanel: React.FC<{
 
   return (
     <div className="space-y-4">
-      <CeloNetworkBanner celoStatus={celoStatus} />
+      <div className="wallet-hero rounded-3xl p-5 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-100">
+            <Coins className="w-4 h-4" />
+            Crypto balance
+          </span>
+          <span className="px-2.5 py-0.5 rounded-full bg-black/25 border border-white/15 text-[11px] font-semibold whitespace-nowrap">
+            Multi-chain EVM
+          </span>
+        </div>
+
+        <div>
+          <div className="text-xs text-emerald-100/75">Available USDC</div>
+          <div className="num text-3xl font-extrabold mt-0.5">
+            {formatUsdc(heldUsdc)}
+          </div>
+          <p className="text-[11px] text-emerald-100/80 mt-1">
+            Withdraw directly to any 0x wallet on Base, Arbitrum, Polygon,
+            Optimism, or Celo — no conversion through cNGN required.
+          </p>
+        </div>
+
+        {onNavigate && (
+          <div className="flex flex-wrap gap-2 pt-0.5">
+            {heldNaira >= 100 && (
+              <button
+                type="button"
+                onClick={() => onNavigate('convert-usdc')}
+                className="btn-lilac min-h-[38px] rounded-xl px-3.5 text-xs font-semibold inline-flex items-center gap-1.5"
+              >
+                <ArrowLeftRight className="w-3.5 h-3.5" />
+                Convert Naira → USDC
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onNavigate('receive-usdc')}
+              className="min-h-[38px] rounded-xl bg-black/25 border border-white/15 text-white px-3.5 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-black/35"
+            >
+              <ArrowDownLeft className="w-3.5 h-3.5" />
+              Deposit crypto
+            </button>
+          </div>
+        )}
+      </div>
+
+      <section className="surface-card rounded-2xl p-5 space-y-3.5">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="font-display text-base font-bold">
+            Select network &amp; token
+          </h2>
+          <span className="text-[11px] font-semibold text-emerald-400">
+            Direct on-chain payout
+          </span>
+        </div>
+
+        <div className="space-y-2">
+          <div className="text-[11px] font-semibold text-[var(--c-muted)]">
+            Base · Arbitrum · Polygon · Optimism (USDC)
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {routes
+              .filter((r) => r.chainId !== 42220)
+              .map((route) => {
+                const active = route.id === selectedRoute?.id;
+                return (
+                  <button
+                    key={route.id}
+                    type="button"
+                    onClick={() => setSelectedRouteId(route.id)}
+                    className={`rounded-xl px-3 py-2 text-left border transition-colors ${
+                      active
+                        ? 'border-[var(--c-accent)] bg-emerald-500/15'
+                        : 'border-[var(--c-border)] surface-muted hover:bg-[var(--c-surface-2)]'
+                    }`}
+                  >
+                    <div className="text-xs font-bold">
+                      {route.shortNetwork} · {route.symbol}
+                    </div>
+                    <div className="text-[10px] text-[var(--c-muted)] mt-0.5 truncate">
+                      Chain {route.chainId}
+                    </div>
+                  </button>
+                );
+              })}
+          </div>
+
+          <div className="text-[11px] font-semibold text-[var(--c-muted)] pt-1">
+            Celo Network (USDC · USDT · cUSD)
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            {routes
+              .filter((r) => r.chainId === 42220)
+              .map((route) => {
+                const active = route.id === selectedRoute?.id;
+                return (
+                  <button
+                    key={route.id}
+                    type="button"
+                    onClick={() => setSelectedRouteId(route.id)}
+                    className={`rounded-xl px-3 py-2 text-left border transition-colors ${
+                      active
+                        ? 'border-[var(--c-accent)] bg-emerald-500/15'
+                        : 'border-[var(--c-border)] surface-muted hover:bg-[var(--c-surface-2)]'
+                    }`}
+                  >
+                    <div className="text-xs font-bold">
+                      {route.shortNetwork} · {route.symbol}
+                    </div>
+                    <div className="text-[10px] text-[var(--c-muted)] mt-0.5 truncate">
+                      Chain {route.chainId}
+                    </div>
+                  </button>
+                );
+              })}
+          </div>
+        </div>
+
+        {selectedRoute && (
+          <div className="rounded-xl surface-muted px-3.5 py-2.5 space-y-1 text-[11px]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[var(--c-muted)]">Selected network</span>
+              <span className="font-semibold">
+                {selectedRoute.network} · {selectedRoute.symbol}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[var(--c-muted)]">Token contract</span>
+              <a
+                href={`${selectedRoute.explorerUrl}/token/${selectedRoute.tokenAddress}`}
+                target="_blank"
+                rel="noreferrer"
+                className="num text-[var(--c-lilac)] hover:underline truncate max-w-[200px]"
+              >
+                {selectedRoute.tokenAddress.slice(0, 8)}...
+                {selectedRoute.tokenAddress.slice(-6)}
+              </a>
+            </div>
+          </div>
+        )}
+      </section>
 
       <form
         onSubmit={handleWithdraw}
         className="surface-card rounded-2xl p-5 space-y-4"
       >
         <h2 className="font-display text-base font-bold">
-          Send cNGN to a Celo wallet
+          Send {selectedRoute?.symbol || 'USDC'} on{' '}
+          {selectedRoute?.shortNetwork || 'Base'}
         </h2>
 
         {!celoStatus.withdrawConfigured && (
           <div className="rounded-xl surface-muted p-3 text-xs text-[var(--c-muted)] leading-relaxed">
-            Live cNGN payouts await payout signer configuration on the server.
+            Live crypto payouts await payout wallet configuration on the server.
           </div>
         )}
 
         <div>
           <label className="block text-xs text-[var(--c-muted)] mb-1.5">
-            Destination Celo address (0x...)
+            Destination wallet address (0x...)
           </label>
           <input
             type="text"
             required
             value={toAddress}
             onChange={(e) => setToAddress(e.target.value)}
-            placeholder="0x..."
+            placeholder="0x... (Base, Arbitrum, Polygon, Optimism, or Celo)"
             className="w-full min-h-[46px] rounded-xl surface-muted px-3.5 text-sm num outline-none focus:ring-2 focus:ring-[var(--c-accent)]"
           />
         </div>
 
         <div>
           <label className="block text-xs text-[var(--c-muted)] mb-1.5">
-            Amount ({naira(minW)} – {naira(maxW)})
+            Amount ({selectedRoute?.symbol || 'USDC'} · min {minCrypto})
           </label>
           <input
             type="number"
-            min={minW}
-            max={maxW}
+            min={minCrypto}
+            max={maxCrypto}
+            step="any"
             required
             value={amount}
             onChange={(e) => setAmount(e.target.value)}
-            placeholder="5000"
+            placeholder="5.00"
             className="w-full min-h-[46px] rounded-xl surface-muted px-3.5 text-sm num outline-none focus:ring-2 focus:ring-[var(--c-accent)]"
           />
           <div className="flex items-center justify-between gap-2 mt-1 text-[11px] text-[var(--c-muted)] num">
-            <span>{wallet ? `Available: ${naira(wallet.available)}` : ''}</span>
-            {usdtApprox && (
-              <span className="text-emerald-400">
-                ≈ {usdtApprox} USD₮ via Textile FX
-              </span>
+            <span>Available: {formatUsdc(heldUsdc)}</span>
+            {ngnApprox !== null && (
+              <span>≈ {naira(ngnApprox)}</span>
             )}
           </div>
           <div className="flex flex-wrap gap-2 mt-2">
-            {[1000, 5000, 10000].map((v) => (
+            {[1, 5, 10].map((v) => (
               <button
                 key={v}
                 type="button"
                 onClick={() => setAmount(String(v))}
                 className="min-h-[32px] rounded-full surface-muted px-3 text-xs font-semibold num hover:bg-[var(--c-surface-2)]"
               >
-                {naira(v)}
+                {v} {selectedRoute?.symbol || 'USDC'}
               </button>
             ))}
+            {heldUsdc >= minCrypto && (
+              <>
+                {heldUsdc * 0.5 >= minCrypto && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAmount(String(Number((heldUsdc * 0.5).toFixed(6))))
+                    }
+                    className="min-h-[32px] rounded-full surface-muted px-3 text-xs font-semibold hover:bg-[var(--c-surface-2)]"
+                  >
+                    Half
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setAmount(String(Number(heldUsdc.toFixed(6))))}
+                  className="min-h-[32px] rounded-full surface-muted px-3 text-xs font-semibold hover:bg-[var(--c-surface-2)]"
+                >
+                  All
+                </button>
+              </>
+            )}
           </div>
         </div>
 
@@ -570,55 +866,62 @@ export const CeloWithdrawPanel: React.FC<{
           className="btn-primary w-full min-h-[46px] rounded-xl px-5 text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
         >
           <Send className="w-4 h-4" />
-          Review cNGN withdrawal
+          Review {selectedRoute?.symbol || 'USDC'} withdrawal
         </button>
       </form>
 
       {withdrawals.length > 0 && (
         <section className="space-y-2">
           <h3 className="font-display text-sm font-bold">
-            Recent cNGN withdrawals
+            Recent crypto withdrawals
           </h3>
           <div className="surface-card rounded-2xl divide-y divide-[var(--c-border)]">
-            {withdrawals.slice(0, 5).map((t) => (
-              <div
-                key={t.id}
-                className="p-4 flex items-center justify-between gap-3"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-9 h-9 rounded-full surface-muted flex items-center justify-center shrink-0">
-                    <ArrowUpRight className="w-4 h-4 text-[var(--c-lilac)]" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-sm font-semibold">cNGN withdrawal</div>
-                    <div className="text-xs text-[var(--c-muted)] num truncate">
-                      {shortDate(t.createdAt)} · {(t.toAddress || '').slice(0, 6)}...
-                      {(t.toAddress || '').slice(-4)}
+            {withdrawals.slice(0, 5).map((t) => {
+              const info = describeAssetCode(t.asset, explorerBase);
+              const sym = info.label.split(' · ')[0] || 'USDC';
+              return (
+                <div
+                  key={t.id}
+                  className="p-4 flex items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-full surface-muted flex items-center justify-center shrink-0">
+                      <ArrowUpRight className="w-4 h-4 text-[var(--c-lilac)]" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold">{info.label}</div>
+                      <div className="text-xs text-[var(--c-muted)] num truncate">
+                        {shortDate(t.createdAt)} ·{' '}
+                        {(t.toAddress || '').slice(0, 6)}...
+                        {(t.toAddress || '').slice(-4)}
+                      </div>
                     </div>
                   </div>
-                </div>
-                <div className="text-right shrink-0">
-                  <div className="num text-sm font-bold">
-                    -{naira(t.amountNgn)}
+                  <div className="text-right shrink-0">
+                    <div className="num text-sm font-bold">
+                      -{formatCrypto(t.amountAsset ?? t.amountNgn, sym)}
+                    </div>
+                    <a
+                      href={`${info.explorerUrl}/tx/${t.txHash}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--c-lilac)] hover:underline"
+                    >
+                      Explorer
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
                   </div>
-                  <a
-                    href={`${explorerBase}/tx/${t.txHash}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--c-lilac)] hover:underline"
-                  >
-                    Celoscan
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       )}
     </div>
   );
 };
+
+export const CeloWithdrawPanel = CryptoWithdrawPanel;
 
 export const CeloAgentPanel: React.FC<{
   celoStatus: CeloStatus | null;
@@ -826,11 +1129,17 @@ export const CeloPage: React.FC<Props> = ({
         </button>
         <div>
           <h1 className="font-display text-lg font-bold">
-            {mode === 'withdraw' ? 'Withdraw cNGN' : 'Add cNGN'}
+            {mode === 'withdraw' ? 'Withdraw crypto' : 'Add cNGN'}
           </h1>
           <p className="text-xs text-[var(--c-muted)]">
-            {celoStatus?.network || 'Celo Mainnet'} · Chain{' '}
-            <span className="num">{celoStatus?.chainId || 42220}</span>
+            {mode === 'withdraw' ? (
+              'Base · Arbitrum · Polygon · Optimism · Celo'
+            ) : (
+              <>
+                {celoStatus?.network || 'Celo Mainnet'} · Chain{' '}
+                <span className="num">{celoStatus?.chainId || 42220}</span>
+              </>
+            )}
           </p>
         </div>
       </div>
@@ -838,15 +1147,15 @@ export const CeloPage: React.FC<Props> = ({
       {!celoStatus?.enabled ? (
         <div className="surface-card rounded-2xl p-6 text-sm text-[var(--c-muted)] space-y-2">
           <div className="font-semibold text-[var(--c-text)]">
-            Celo rail disabled
+            Crypto rail disabled
           </div>
           <p className="text-xs">
             Set <span className="num">CELO_ENABLED=true</span> on the server to
-            enable Celo Mainnet cNGN deposits and withdrawals.
+            enable on-chain stablecoin deposits and withdrawals.
           </p>
         </div>
       ) : mode === 'withdraw' ? (
-        <CeloWithdrawPanel
+        <CryptoWithdrawPanel
           celoStatus={celoStatus}
           backTab="celo"
           onRefresh={onRefresh}
@@ -961,63 +1270,7 @@ export const UsdcReceivePanel: React.FC<{
   const [walletBusy, setWalletBusy] = useState(false);
   const [walletAmount, setWalletAmount] = useState('10');
 
-  const routes: EvmDepositRouteInfo[] = celoStatus.routes?.length
-    ? celoStatus.routes
-    : [
-        {
-          id: 'base_usdc',
-          cursorId: 'base_usdc',
-          chainId: 8453,
-          network: 'Base',
-          shortNetwork: 'Base',
-          symbol: 'USDC',
-          assetCode: 'BASE_USDC',
-          tokenAddress: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
-          decimals: 6,
-          explorerUrl: 'https://basescan.org',
-          channels: ['Bybit', 'Coinbase', 'Wallet'],
-        },
-        {
-          id: 'arbitrum_usdc',
-          cursorId: 'arbitrum_usdc',
-          chainId: 42161,
-          network: 'Arbitrum One',
-          shortNetwork: 'Arbitrum',
-          symbol: 'USDC',
-          assetCode: 'ARB_USDC',
-          tokenAddress: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831',
-          decimals: 6,
-          explorerUrl: 'https://arbiscan.io',
-          channels: ['Bybit', 'Wallet'],
-        },
-        {
-          id: 'polygon_usdc',
-          cursorId: 'polygon_usdc',
-          chainId: 137,
-          network: 'Polygon PoS',
-          shortNetwork: 'Polygon',
-          symbol: 'USDC',
-          assetCode: 'POLY_USDC',
-          tokenAddress: '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359',
-          decimals: 6,
-          explorerUrl: 'https://polygonscan.com',
-          channels: ['Bybit', 'Wallet'],
-        },
-        {
-          id: 'celo_usdc',
-          cursorId: 'usdc',
-          chainId: 42220,
-          network: 'Celo Mainnet',
-          shortNetwork: 'Celo',
-          symbol: 'USDC',
-          assetCode: 'USDC',
-          tokenAddress:
-            celoStatus.usdcAddress || '0xcebA9300f2b948710d2653dD7B07f33A8B32118C',
-          decimals: 6,
-          explorerUrl: 'https://celoscan.io',
-          channels: ['MiniPay', 'Valora', 'Wallet'],
-        },
-      ];
+  const routes: EvmDepositRouteInfo[] = getCryptoRoutes(celoStatus);
 
   const [selectedRouteId, setSelectedRouteId] = useState<string>(
     routes[0]?.id || 'base_usdc',

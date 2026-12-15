@@ -20,11 +20,13 @@ import {
 } from './deposit-scanner';
 import {
   evaluateCeloTreasuryReadiness,
+  evaluateCryptoWithdrawReadiness,
   hasValidTreasuryKey,
 } from './celo-withdraw-guards';
 
 const ERC20_ABI = [
   'function decimals() view returns (uint8)',
+  'function balanceOf(address owner) view returns (uint256)',
   'function transfer(address to, uint256 value) returns (bool)',
   'event Transfer(address indexed from, address indexed to, uint256 value)',
 ];
@@ -140,6 +142,8 @@ export class CeloService implements OnModuleInit, OnModuleDestroy {
       ),
       minWithdraw: 500,
       maxWithdraw: 50000,
+      minCryptoWithdraw: 0.5,
+      maxCryptoWithdraw: 100000,
     };
   }
 
@@ -324,6 +328,151 @@ export class CeloService implements OnModuleInit, OnModuleDestroy {
         }),
       ]);
       throw new BadRequestException(err?.shortMessage || 'Celo transfer failed; balance refunded');
+    }
+  }
+
+  async withdrawCrypto(
+    userId: string,
+    toAddress: string,
+    amountCrypto: number,
+    routeId = 'base_usdc',
+  ) {
+    if (!this.isEnabled()) {
+      throw new ForbiddenException('Crypto rail is currently disabled');
+    }
+
+    const cfg = this.config();
+    const routes = this.getActiveStablecoinRoutes(cfg);
+    const cleanRouteId = (routeId || 'base_usdc').trim().toLowerCase();
+    const route = routes.find((r) => r.id === cleanRouteId);
+    const cleanAmount = Number(Number(amountCrypto).toFixed(6));
+    const treasuryKey = (process.env.CELO_TREASURY_PRIVATE_KEY || '').trim();
+
+    const readiness = evaluateCryptoWithdrawReadiness({
+      treasuryKey,
+      toAddress,
+      amount: cleanAmount,
+      minCrypto: cfg.minCryptoWithdraw,
+      maxCrypto: cfg.maxCryptoWithdraw,
+      routeFound: Boolean(route),
+      symbol: route?.symbol,
+    });
+    if (!readiness.ok) {
+      throw new BadRequestException(readiness.message);
+    }
+
+    const activeRoute = route!;
+    const rate = await this.textile.getLiveRate();
+    const ngnEquivalent = Number((cleanAmount * rate.ngnPerUsdt).toFixed(2));
+    await assertWithin(this.prisma, userId, 'WITHDRAWAL', ngnEquivalent);
+
+    const reference = `CRYPTO-${randomUUID()}`;
+    const baseMeta = {
+      rail: 'CRYPTO_WITHDRAW',
+      routeId: activeRoute.id,
+      asset: activeRoute.symbol,
+      assetCode: activeRoute.assetCode,
+      network: activeRoute.network,
+      shortNetwork: activeRoute.shortNetwork,
+      explorerUrl: activeRoute.explorerUrl,
+      toAddress,
+      chainId: activeRoute.chainId,
+      amountCrypto: cleanAmount,
+      ngnEquivalent,
+    };
+
+    await this.prisma.$transaction(async (tx) => {
+      const debited = await tx.wallet.updateMany({
+        where: { userId, usdcBalance: { gte: cleanAmount } },
+        data: { usdcBalance: { decrement: cleanAmount } },
+      });
+      if (debited.count !== 1) {
+        throw new BadRequestException('Insufficient USDC balance');
+      }
+      await tx.transaction.create({
+        data: {
+          userId,
+          type: 'WITHDRAWAL',
+          amount: cleanAmount,
+          status: 'PENDING',
+          reference,
+          metadata: baseMeta,
+        },
+      });
+    });
+
+    try {
+      const provider = this.makeProvider(activeRoute.rpcUrl, activeRoute.chainId);
+      const signer = new ethers.Wallet(treasuryKey, provider);
+      const token = new ethers.Contract(activeRoute.tokenAddress, ERC20_ABI, signer);
+      const treasuryRawBal = await token.balanceOf(signer.address).catch(() => null);
+      if (treasuryRawBal !== null) {
+        const treasuryBal = Number(ethers.formatUnits(treasuryRawBal, activeRoute.decimals));
+        if (treasuryBal < cleanAmount) {
+          const msg = `Payout wallet (${signer.address.slice(0, 6)}...${signer.address.slice(-4)}) holds ${treasuryBal.toFixed(4)} ${activeRoute.symbol} on ${activeRoute.shortNetwork}; balance refunded`;
+          const e: any = new Error(msg);
+          e.shortMessage = msg;
+          throw e;
+        }
+      }
+      const value = ethers.parseUnits(
+        cleanAmount.toFixed(Math.min(6, activeRoute.decimals)),
+        activeRoute.decimals,
+      );
+      const populated = await token.transfer.populateTransaction(toAddress, value);
+      if (activeRoute.chainId === CELO_MAINNET_CHAIN_ID && populated.data) {
+        populated.data = appendAttributionSuffix(populated.data);
+      }
+      const txResp = await signer.sendTransaction(populated);
+
+      await this.prisma.$transaction([
+        this.prisma.celoTransfer.create({
+          data: {
+            userId,
+            direction: 'WITHDRAWAL',
+            txHash: txResp.hash,
+            logIndex: 0,
+            toAddress,
+            asset: activeRoute.assetCode,
+            amountAsset: cleanAmount,
+            amountNgn: ngnEquivalent,
+            status: 'COMPLETED',
+          },
+        }),
+        this.prisma.transaction.update({
+          where: { reference },
+          data: {
+            status: 'COMPLETED',
+            metadata: { ...baseMeta, txHash: txResp.hash },
+          },
+        }),
+      ]);
+
+      return {
+        reference,
+        txHash: txResp.hash,
+        status: 'COMPLETED',
+        amount: cleanAmount,
+        symbol: activeRoute.symbol,
+        network: activeRoute.network,
+        explorerUrl: activeRoute.explorerUrl,
+        toAddress,
+        currency: activeRoute.symbol,
+      };
+    } catch (err: any) {
+      await this.prisma.$transaction([
+        this.prisma.wallet.update({
+          where: { userId },
+          data: { usdcBalance: { increment: cleanAmount } },
+        }),
+        this.prisma.transaction.update({
+          where: { reference },
+          data: { status: 'FAILED' },
+        }),
+      ]);
+      throw new BadRequestException(
+        err?.shortMessage || 'Crypto transfer failed; balance refunded',
+      );
     }
   }
 

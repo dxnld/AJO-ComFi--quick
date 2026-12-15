@@ -387,6 +387,8 @@ export interface CeloStatus {
   routes?: EvmDepositRouteInfo[];
   minWithdraw: number;
   maxWithdraw: number;
+  minCryptoWithdraw?: number;
+  maxCryptoWithdraw?: number;
 }
 
 export interface CeloTransferItem {
@@ -518,6 +520,7 @@ export interface ReviewData {
   title: string;
   subtitle: string;
   amount: number;
+  amountDisplay?: string;
   rows: { label: string; value: string }[];
   back: TabName;
   pinLabel: string;
@@ -529,6 +532,7 @@ export interface PinFlow {
   summaryVerb?: string;
   summaryTarget?: string;
   amount?: number;
+  amountDisplay?: string;
   label: string;
   back: TabName;
   exec: (pin: string) => Promise<ReceiptData>;

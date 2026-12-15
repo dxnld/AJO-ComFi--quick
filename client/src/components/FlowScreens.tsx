@@ -37,7 +37,7 @@ export const ReviewScreen: React.FC<{
           {data.summaryVerb || data.subtitle}
         </p>
         <div className="num text-3xl font-extrabold tracking-tight">
-          {naira(data.amount)}
+          {data.amountDisplay || naira(data.amount)}
         </div>
         <p className="text-xs text-emerald-100/85">
           {data.summaryTarget || data.title}
@@ -66,6 +66,7 @@ export const ReviewScreen: React.FC<{
             summaryVerb: data.summaryVerb || data.subtitle,
             summaryTarget: data.summaryTarget || data.title,
             amount: data.amount,
+            amountDisplay: data.amountDisplay,
             label: data.pinLabel,
             back: data.back,
             exec: data.exec,
@@ -158,9 +159,9 @@ export const PinScreen: React.FC<{
         <p className="text-xs text-[var(--c-muted)]">
           {flow.summaryVerb || flow.label}
         </p>
-        {typeof flow.amount === 'number' && (
+        {(typeof flow.amount === 'number' || flow.amountDisplay) && (
           <div className="num text-3xl font-extrabold tracking-tight">
-            {naira(flow.amount)}
+            {flow.amountDisplay || naira(flow.amount ?? 0)}
           </div>
         )}
         <p className="text-xs text-[var(--c-muted)]">
