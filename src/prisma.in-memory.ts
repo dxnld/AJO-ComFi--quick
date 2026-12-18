@@ -239,7 +239,7 @@ export function createInMemoryPrisma(): any {
       };
     }
     if (model === 'otp') {
-      return { verified: false, ...base, ...data };
+      return { verified: false, attempts: 0, ...base, ...data };
     }
     if (model === 'notification') {
       return { read: false, ...base, ...data };

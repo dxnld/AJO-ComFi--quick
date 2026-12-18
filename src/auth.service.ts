@@ -149,8 +149,14 @@ export class AuthService implements OnModuleInit {
     const cleanUsername = username.trim().toLowerCase();
     const cleanPhone = phone?.trim() || undefined;
 
+    // A verified code only counts for 15 minutes (same window as the other
+    // OTP-gated actions), so an old verification can't be reused to register later.
     const verifiedOtp = await this.prisma.otp.findFirst({
-      where: { phone: cleanEmail, verified: true },
+      where: {
+        phone: cleanEmail,
+        verified: true,
+        createdAt: { gte: new Date(Date.now() - 15 * 60 * 1000) },
+      },
       orderBy: { createdAt: 'desc' },
     });
 
